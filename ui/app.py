@@ -1,0 +1,434 @@
+"""AutoVid AI Agent — buyer dashboard (Streamlit).
+
+Run inside Docker:  streamlit run ui/app.py   (done for you by docker compose)
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import secrets
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import available_timezones
+
+import pandas as pd
+import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from autovid import __version__  # noqa: E402
+from autovid.config import DASHBOARD_PASSWORD, OAUTH_REDIRECT_URI  # noqa: E402
+from autovid.db import (  # noqa: E402
+    Job, LogEntry, Project, Topic, delete_setting, get_setting, init_db, log, select,
+    session_scope, set_setting, utcnow,
+)
+from autovid.routers.llm import LLM_PROVIDERS  # noqa: E402
+from autovid.routers.video import VIDEO_PROVIDERS  # noqa: E402
+from autovid.routers.voice import VOICE_PROVIDERS  # noqa: E402
+from autovid.security import mask  # noqa: E402
+
+st.set_page_config(page_title="AutoVid AI Agent", page_icon="🎬", layout="wide")
+init_db()
+
+STATUS_ICON = {"queued": "🕒", "running": "⚙️", "done": "✅", "failed": "❌"}
+TIMEZONES = sorted(available_timezones())
+
+
+# ------------------------------------------------------------------ login
+def require_login() -> None:
+    if not DASHBOARD_PASSWORD or st.session_state.get("authed"):
+        return
+    st.title("🎬 AutoVid AI Agent")
+    pw = st.text_input("Dashboard password", type="password")
+    if st.button("Log in", type="primary"):
+        if hmac.compare_digest(pw, DASHBOARD_PASSWORD):
+            st.session_state.authed = True
+            st.rerun()
+        st.error("Wrong password")
+    st.stop()
+
+
+# ------------------------------------------------------------------ OAuth callback
+def handle_oauth_callback() -> None:
+    """Google redirects back to http://localhost:8501/?code=...&state=..."""
+    qp = st.query_params
+    if "code" not in qp or "state" not in qp:
+        return
+    state, code = qp["state"], qp["code"]
+    project_id = get_setting(f"oauth_state:{state}")
+    st.query_params.clear()
+    if not project_id:
+        st.error("This Google sign-in link expired. Start the connection again from the YouTube page.")
+        return
+    delete_setting(f"oauth_state:{state}")
+    try:
+        from autovid.pipeline.youtube import exchange_code
+
+        client = json.loads(get_setting("google_client_config", secret=True))
+        token_json, title = exchange_code(client, code)
+        with session_scope() as s:
+            p = s.get(Project, int(project_id))
+            p.set_secret("youtube_tokens", token_json)
+            p.youtube_channel_title = title
+        log(f"YouTube connected: {title}", project_id=int(project_id))
+        st.success(f"✅ YouTube channel connected: **{title}**")
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not connect YouTube: {exc}")
+
+
+# ------------------------------------------------------------------ helpers
+def projects() -> list[Project]:
+    with session_scope() as s:
+        return list(s.scalars(select(Project).order_by(Project.project_id)))
+
+
+def worker_status() -> tuple[bool, str]:
+    hb = get_setting("worker_heartbeat")
+    if not hb:
+        return False, "never seen"
+    age = utcnow() - datetime.fromisoformat(hb)
+    return age < timedelta(minutes=3), f"{int(age.total_seconds())}s ago"
+
+
+def project_picker(key: str) -> Project | None:
+    ps = projects()
+    if not ps:
+        st.info("No projects yet. Create one on the **Projects** page.")
+        return None
+    labels = {f"#{p.project_id} · {p.channel_name}": p for p in ps}
+    return labels[st.selectbox("Project", list(labels), key=key)]
+
+
+# ------------------------------------------------------------------ pages
+def page_dashboard() -> None:
+    st.title("📊 Dashboard")
+    alive, age = worker_status()
+    c = st.columns(5)
+    with session_scope() as s:
+        jobs = list(s.scalars(select(Job).order_by(Job.id.desc()).limit(300)))
+        names = {p.project_id: p.channel_name for p in s.scalars(select(Project))}
+    c[0].metric("Autopilot engine", "Running" if alive else "Offline", age)
+    c[1].metric("Projects", len(names))
+    c[2].metric("Videos published", sum(1 for j in jobs if j.youtube_video_id))
+    c[3].metric("In progress", sum(1 for j in jobs if j.status in ("queued", "running")))
+    c[4].metric("Failed", sum(1 for j in jobs if j.status == "failed"))
+    if not alive:
+        st.warning("The worker container is not running. Run `docker compose up -d` and check "
+                   "`docker compose logs worker`.")
+
+    st.subheader("Recent videos")
+    if not jobs:
+        st.caption("Nothing yet. Activate a project or press **Generate a video now**.")
+        return
+    rows = [{
+        "Job": j.id, "Channel": names.get(j.project_id, "?"),
+        "Status": f"{STATUS_ICON.get(j.status, '')} {j.status}", "Stage": j.stage,
+        "Title": j.video_title, "Attempts": j.attempts,
+        "YouTube": f"https://youtu.be/{j.youtube_video_id}" if j.youtube_video_id else "",
+        "Created (UTC)": j.created_at.strftime("%Y-%m-%d %H:%M"),
+        "Error": (j.error or "")[:120],
+    } for j in jobs[:100]]
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True,
+                 column_config={"YouTube": st.column_config.LinkColumn("YouTube")})
+
+    failed = [j for j in jobs if j.status == "failed"][:20]
+    if failed:
+        with st.expander("Retry failed jobs"):
+            pick = st.selectbox("Failed job", [j.id for j in failed])
+            if st.button("Retry this job"):
+                with session_scope() as s:
+                    j = s.get(Job, pick)
+                    j.status, j.attempts, j.not_before, j.error = "queued", 0, None, ""
+                st.success("Re-queued. The worker picks it up within a minute.")
+
+
+def provider_fields(p: Project | None, prefix: str) -> dict:
+    """Provider dropdowns + API key inputs. Returns the form values."""
+    v: dict = {}
+    st.markdown("#### 🧠 Script writer (LLM)")
+    llm_keys = list(LLM_PROVIDERS)
+    v["llm_provider"] = st.selectbox(
+        "LLM provider", llm_keys, format_func=lambda k: LLM_PROVIDERS[k]["label"],
+        index=llm_keys.index(p.llm_provider) if p else 0, key=f"{prefix}llm")
+    v["llm_model"] = st.text_input(
+        "Model name (leave empty for default)", value=p.llm_model if p else "",
+        placeholder=LLM_PROVIDERS[v["llm_provider"]]["default_model"], key=f"{prefix}llm_model")
+    cur = p.get_secret("llm_api_key") if p else ""
+    v["llm_api_key"] = st.text_input(
+        f"LLM API key {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password",
+        help="Leave empty to keep the saved key.", key=f"{prefix}llm_key")
+
+    st.markdown("#### 🎙️ Voice")
+    voice_keys = list(VOICE_PROVIDERS)
+    v["voice_provider"] = st.selectbox(
+        "Voice provider", voice_keys, format_func=lambda k: VOICE_PROVIDERS[k]["label"],
+        index=voice_keys.index(p.voice_provider) if p else 0, key=f"{prefix}voice")
+    presets = VOICE_PROVIDERS[v["voice_provider"]]["voices"]
+    current_voice = p.voice_name if p and p.voice_provider == v["voice_provider"] else presets[0]
+    v["voice_name"] = st.text_input("Voice name / ID", value=current_voice, key=f"{prefix}voice_name_{v['voice_provider']}",
+                                    help="Examples: " + ", ".join(presets))
+    if VOICE_PROVIDERS[v["voice_provider"]]["needs_key"]:
+        cur = p.get_secret("audio_api_key") if p else ""
+        v["audio_api_key"] = st.text_input(
+            f"Voice API key {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password", key=f"{prefix}audio_key")
+
+    st.markdown("#### 🎞️ Video scenes")
+    video_keys = list(VIDEO_PROVIDERS)
+    v["video_provider"] = st.selectbox(
+        "Video provider", video_keys, format_func=lambda k: VIDEO_PROVIDERS[k]["label"],
+        index=video_keys.index(p.video_provider) if p else video_keys.index("local"), key=f"{prefix}video")
+    meta = VIDEO_PROVIDERS[v["video_provider"]]
+    st.caption(meta.get("help", ""))
+    if meta.get("needs_key"):
+        cur = p.get_secret("video_api_key") if p else ""
+        label = "Access Key" if meta.get("needs_secret") else "Video API key"
+        v["video_api_key"] = st.text_input(
+            f"{label} {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password", key=f"{prefix}video_key")
+    if meta.get("needs_secret"):
+        cur = p.get_secret("video_api_secret") if p else ""
+        v["video_api_secret"] = st.text_input(
+            f"Secret Key {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password", key=f"{prefix}video_secret")
+    with st.expander("Advanced provider settings (JSON)"):
+        st.caption('Common keys: "max_parallel" (scenes rendered at once), "clip_seconds", "model", '
+                   '"timeout_seconds". MuseAI: "base_url", "create_path", "status_path", "id_field", '
+                   '"status_field", "url_field".')
+        v["video_settings_json"] = st.text_area(
+            "Settings", value=p.video_settings_json if p else '{"max_parallel": 3, "clip_seconds": 5}',
+            height=120, key=f"{prefix}video_json")
+    return v
+
+
+def content_fields(p: Project | None, prefix: str) -> dict:
+    v: dict = {}
+    c1, c2 = st.columns(2)
+    v["channel_name"] = c1.text_input("Channel name", value=p.channel_name if p else "", key=f"{prefix}name")
+    v["seed_niche"] = c2.text_input("Seed niche", value=p.seed_niche if p else "",
+                                    placeholder="e.g. Horror Stories, Motivasi Bisnis", key=f"{prefix}niche")
+    c1, c2, c3 = st.columns(3)
+    v["language"] = c1.text_input("Video language", value=p.language if p else "English", key=f"{prefix}lang")
+    fmt = ["shorts", "landscape"]
+    v["video_format"] = c2.selectbox("Format", fmt, index=fmt.index(p.video_format) if p else 0,
+                                     format_func=lambda f: "Shorts 9:16" if f == "shorts" else "Landscape 16:9",
+                                     key=f"{prefix}fmt")
+    v["scenes_per_video"] = c3.number_input("Scenes per video", 2, 20, p.scenes_per_video if p else 6, key=f"{prefix}sc")
+    c1, c2, c3 = st.columns(3)
+    v["target_seconds"] = c1.number_input("Target length (seconds)", 15, 900, p.target_seconds if p else 50,
+                                          key=f"{prefix}len", help="Shorts must stay under 180 s.")
+    v["burn_captions"] = c2.checkbox("Burn-in captions", value=p.burn_captions if p else True, key=f"{prefix}cap")
+    v["background_music"] = c3.checkbox("Background music (from data/music)",
+                                        value=p.background_music if p else False, key=f"{prefix}music")
+    return v
+
+
+def schedule_fields(p: Project | None, prefix: str) -> dict:
+    v: dict = {}
+    st.markdown("#### 🗓️ Autopilot schedule")
+    c1, c2 = st.columns(2)
+    v["post_times"] = c1.text_input("Posting times (24h, comma-separated)", value=p.post_times if p else "09:00",
+                                    help="e.g. 09:00,15:00,21:00 → 3 videos per day", key=f"{prefix}times")
+    tz = p.timezone if p else "UTC"
+    v["timezone"] = c2.selectbox("Timezone", TIMEZONES, index=TIMEZONES.index(tz) if tz in TIMEZONES else 0,
+                                 key=f"{prefix}tz")
+    c1, c2, c3 = st.columns(3)
+    priv = ["private", "unlisted", "public"]
+    v["privacy_status"] = c1.selectbox("YouTube privacy", priv, index=priv.index(p.privacy_status) if p else 0,
+                                       key=f"{prefix}priv")
+    cats = {"24": "Entertainment", "22": "People & Blogs", "27": "Education", "28": "Science & Tech",
+            "1": "Film & Animation", "26": "Howto & Style"}
+    v["category_id"] = c2.selectbox("Category", list(cats), format_func=cats.get,
+                                    index=list(cats).index(p.category_id) if p and p.category_id in cats else 0,
+                                    key=f"{prefix}cat")
+    v["auto_upload"] = c3.checkbox("Upload to YouTube automatically", value=p.auto_upload if p else True,
+                                   key=f"{prefix}up")
+    return v
+
+
+SECRET_FIELDS = ("llm_api_key", "audio_api_key", "video_api_key", "video_api_secret")
+
+
+def save_project(p: Project, v: dict) -> None:
+    for k, val in v.items():
+        if k in SECRET_FIELDS:
+            if val:  # empty = keep existing key
+                p.set_secret(k, val)
+        else:
+            setattr(p, k, val)
+
+
+def validate(v: dict) -> str | None:
+    if not v["channel_name"].strip() or not v["seed_niche"].strip():
+        return "Channel name and seed niche are required."
+    try:
+        json.loads(v["video_settings_json"] or "{}")
+    except json.JSONDecodeError as exc:
+        return f"Advanced provider settings is not valid JSON: {exc}"
+    if v["video_format"] == "shorts" and v["target_seconds"] > 170:
+        return "Shorts must be under 3 minutes — lower the target length."
+    return None
+
+
+def page_projects() -> None:
+    st.title("📁 Projects (channels)")
+    tab_new, tab_edit = st.tabs(["➕ New project", "✏️ Edit / control"])
+
+    # Plain widgets (not st.form) so key fields appear as soon as a provider is picked.
+    with tab_new:
+        v = content_fields(None, "n_")
+        v |= provider_fields(None, "n_")
+        v |= schedule_fields(None, "n_")
+        if st.button("Create project", type="primary", key="create_btn"):
+            err = validate(v)
+            if err:
+                st.error(err)
+            else:
+                with session_scope() as s:
+                    p = Project(channel_name=v["channel_name"], seed_niche=v["seed_niche"])
+                    save_project(p, v)
+                    s.add(p)
+                st.success("Project created. Next: connect YouTube on the **YouTube** page, then activate it.")
+
+    with tab_edit:
+        p = project_picker("edit_pick")
+        if not p:
+            return
+        c1, c2, c3, c4 = st.columns(4)
+        if c1.button("⏸️ Pause autopilot" if p.active else "▶️ Activate autopilot", type="primary"):
+            if not p.active and p.auto_upload and not p.youtube_connected:
+                st.error("Connect YouTube first (YouTube page), or turn off automatic upload.")
+            else:
+                with session_scope() as s:
+                    s.get(Project, p.project_id).active = not p.active
+                log(f"Autopilot {'paused' if p.active else 'activated'}", project_id=p.project_id)
+                st.rerun()
+        if c2.button("🎬 Generate a video now"):
+            with session_scope() as s:
+                s.add(Job(project_id=p.project_id, status="queued"))
+            log("Manual video requested from dashboard", project_id=p.project_id)
+            st.success("Queued — the worker starts it within a minute. Watch the Logs page.")
+        c3.metric("Status", "🟢 Active" if p.active else "⚪ Paused")
+        c4.metric("YouTube", p.youtube_channel_title or "not connected")
+
+        with st.container(border=True):
+            pre = f"e{p.project_id}_"
+            v = content_fields(p, pre)
+            v |= provider_fields(p, pre)
+            v |= schedule_fields(p, pre)
+            if st.button("Save changes", type="primary", key=f"{pre}save"):
+                err = validate(v)
+                if err:
+                    st.error(err)
+                else:
+                    with session_scope() as s:
+                        save_project(s.get(Project, p.project_id), v)
+                    st.success("Saved.")
+
+        with st.expander("📚 Topic history"):
+            with session_scope() as s:
+                ts = list(s.scalars(select(Topic).where(Topic.project_id == p.project_id).order_by(Topic.id.desc())))
+            st.dataframe(pd.DataFrame([{"Topic": t.title, "Created": t.created_at} for t in ts]),
+                         use_container_width=True, hide_index=True)
+
+        with st.expander("🗑️ Danger zone"):
+            if st.checkbox(f"Yes, delete '{p.channel_name}' with its topics, jobs and saved keys"):
+                if st.button("Delete project permanently"):
+                    with session_scope() as s:
+                        s.delete(s.get(Project, p.project_id))
+                    st.rerun()
+
+
+def page_youtube() -> None:
+    st.title("▶️ YouTube connection")
+    client_raw = get_setting("google_client_config", secret=True)
+    with st.expander("Step 1 — Google OAuth client (one time, shared by all projects)", expanded=not client_raw):
+        st.markdown(f"""
+Create an **OAuth client ID** of type **Web application** in Google Cloud Console
+(full walkthrough in the README) with this **Authorized redirect URI**:
+
+```
+{OAUTH_REDIRECT_URI}
+```
+Then download the JSON and upload it here.""")
+        up = st.file_uploader("client_secret_....json", type="json")
+        if up:
+            try:
+                cfg = json.loads(up.read())
+                if "web" not in cfg:
+                    st.error("This is not a *Web application* client. Create one of type 'Web application'.")
+                else:
+                    set_setting("google_client_config", json.dumps(cfg), secret=True)
+                    st.success("Saved.")
+                    client_raw = json.dumps(cfg)
+            except json.JSONDecodeError:
+                st.error("Not a valid JSON file.")
+        if client_raw:
+            st.caption(f"✅ Client saved: {json.loads(client_raw)['web'].get('client_id', '')[:28]}…")
+
+    st.subheader("Step 2 — Connect a channel to a project")
+    p = project_picker("yt_pick")
+    if not p:
+        return
+    st.write(f"Currently: **{p.youtube_channel_title or 'not connected'}**")
+    if not client_raw:
+        st.warning("Upload the OAuth client JSON in Step 1 first.")
+        return
+    if st.button("🔗 Create Google sign-in link", type="primary"):
+        from autovid.pipeline.youtube import authorization_url
+
+        state = secrets.token_urlsafe(24)
+        set_setting(f"oauth_state:{state}", str(p.project_id))
+        st.session_state.auth_url = authorization_url(json.loads(client_raw), state)
+    if st.session_state.get("auth_url"):
+        st.link_button("Sign in with Google and pick the channel →", st.session_state.auth_url)
+        st.caption("Open it in this same browser. Choose the Google account / Brand Account that owns the channel. "
+                   "You'll come back here automatically.")
+    if p.youtube_connected and st.button("Disconnect YouTube"):
+        with session_scope() as s:
+            q = s.get(Project, p.project_id)
+            q.youtube_tokens_enc, q.youtube_channel_title, q.active = None, "", False
+        st.rerun()
+
+
+def page_logs() -> None:
+    st.title("📜 Processing logs")
+    ps = {0: "All projects"} | {p.project_id: p.channel_name for p in projects()}
+    c1, c2, c3 = st.columns([2, 1, 1])
+    pid = c1.selectbox("Project", list(ps), format_func=ps.get)
+    level = c2.selectbox("Level", ["ALL", "INFO", "WARN", "ERROR"])
+    limit = c3.number_input("Lines", 50, 2000, 300, step=50)
+    q = select(LogEntry).order_by(LogEntry.id.desc()).limit(int(limit))
+    if pid:
+        q = q.where(LogEntry.project_id == pid)
+    if level != "ALL":
+        q = q.where(LogEntry.level == level)
+    with session_scope() as s:
+        rows = [{"Time (UTC)": r.created_at.strftime("%m-%d %H:%M:%S"), "Level": r.level,
+                 "Project": ps.get(r.project_id, "-"), "Job": r.job_id or "", "Message": r.message}
+                for r in s.scalars(q)]
+    st.button("🔄 Refresh")
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, height=600)
+
+
+def page_help() -> None:
+    st.title("❓ Quick start")
+    st.markdown("""
+1. **Projects → New project**: channel name, niche, language, providers and API keys.
+   Pick *Local test clips* + *Edge-TTS* first to test for free (you only need an LLM key).
+2. **YouTube**: upload your Google OAuth client JSON once, then connect each project's channel.
+3. **Projects → Edit / control → Generate a video now** to test. Watch **Logs**.
+4. Happy with the result? Set posting times and press **Activate autopilot**.
+
+Videos upload as *private* by default — switch to *public* once you trust the output.
+Full guide: README.md in the download.
+""")
+
+
+# ------------------------------------------------------------------ main
+require_login()
+handle_oauth_callback()
+PAGES = {"📊 Dashboard": page_dashboard, "📁 Projects": page_projects, "▶️ YouTube": page_youtube,
+         "📜 Logs": page_logs, "❓ Help": page_help}
+with st.sidebar:
+    st.markdown(f"## 🎬 AutoVid AI Agent\n<small>v{__version__}</small>", unsafe_allow_html=True)
+    choice = st.radio("Navigation", list(PAGES), label_visibility="collapsed")
+PAGES[choice]()

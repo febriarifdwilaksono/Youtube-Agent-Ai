@@ -1,0 +1,44 @@
+# AutoVid AI Agent
+# Start:   docker compose up -d        (older Docker: docker-compose up -d)
+# Open:    http://localhost:8501
+# Stop:    docker compose down
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: autovid-ai-agent:latest
+    container_name: autovid-dashboard
+    command: ["streamlit", "run", "ui/app.py"]
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Bound to localhost only. On a VPS, reach it through an SSH tunnel (see README).
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    image: autovid-ai-agent:latest
+    container_name: autovid-worker
+    command: ["python", "-m", "autovid.worker"]
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - dashboard
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

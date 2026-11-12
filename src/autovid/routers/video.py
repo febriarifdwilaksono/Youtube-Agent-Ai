@@ -1,0 +1,272 @@
+"""Video router: text-to-video scene generation with async polling.
+
+Every provider implements:   async generate(prompt, out_path, ctx) -> Path
+where ctx is a VideoContext (keys, aspect ratio, extra settings, logger).
+
+Long-running render APIs (Kling, Luma, Hailuo, MuseAI) are handled with
+submit -> poll every N seconds -> download, with a hard timeout per scene.
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+VIDEO_PROVIDERS: dict[str, dict] = {
+    "museai": {
+        "label": "MuseAI (primary — configurable REST adapter)",
+        "needs_key": True,
+        "help": "Set Base URL / paths under 'Advanced provider settings' to match your MuseAI API docs.",
+    },
+    "kling": {"label": "Kling AI", "needs_key": True, "needs_secret": True,
+              "help": "Needs Access Key + Secret Key from the Kling developer console."},
+    "luma": {"label": "Luma Dream Machine", "needs_key": True, "help": "API key from lumalabs.ai/api."},
+    "hailuo": {"label": "Hailuo (MiniMax)", "needs_key": True, "help": "API key from the MiniMax platform."},
+    "pexels": {"label": "Pexels stock footage (free)", "needs_key": True,
+               "help": "Free API key from pexels.com/api. Real stock clips, no AI rendering cost."},
+    "local": {"label": "Local test clips (no API, for testing)", "needs_key": False,
+              "help": "Generates simple animated backgrounds with FFmpeg. Use it to test your setup for free."},
+}
+
+POLL_SECONDS = 10
+SCENE_TIMEOUT_SECONDS = 20 * 60
+HTTP_TIMEOUT = httpx.Timeout(60.0, connect=15.0)
+
+
+class VideoError(RuntimeError):
+    pass
+
+
+@dataclass
+class VideoContext:
+    api_key: str = ""
+    api_secret: str = ""
+    aspect: str = "9:16"              # "9:16" or "16:9"
+    seconds: int = 5
+    settings: dict = field(default_factory=dict)
+    log: Callable[[str], None] = print
+
+
+# ---------------------------------------------------------------- helpers
+def _dig(data: Any, path: str) -> Any:
+    """Read a dotted path like 'data.task_result.videos.0.url' from nested JSON."""
+    for part in path.split("."):
+        if data is None:
+            return None
+        if isinstance(data, list):
+            try:
+                data = data[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            data = data.get(part)
+    return data
+
+
+async def _download(url: str, out_path: Path, headers: dict | None = None) -> Path:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0), follow_redirects=True) as c:
+        async with c.stream("GET", url, headers=headers or {}) as r:
+            r.raise_for_status()
+            with out_path.open("wb") as f:
+                async for chunk in r.aiter_bytes(1 << 16):
+                    f.write(chunk)
+    if out_path.stat().st_size < 10_000:
+        raise VideoError(f"Downloaded clip is too small: {url}")
+    return out_path
+
+
+async def _poll(fetch: Callable[[], Any], is_done: Callable[[Any], str | None], name: str, ctx: VideoContext):
+    """Call fetch() until is_done(result) returns 'ok' (then return result) or 'fail'."""
+    deadline = time.monotonic() + int(ctx.settings.get("timeout_seconds", SCENE_TIMEOUT_SECONDS))
+    while time.monotonic() < deadline:
+        result = await fetch()
+        state = is_done(result)
+        if state == "ok":
+            return result
+        if state == "fail":
+            raise VideoError(f"{name} render failed: {str(result)[:400]}")
+        await asyncio.sleep(POLL_SECONDS + random.uniform(0, 2))
+    raise VideoError(f"{name} render timed out")
+
+
+def _check(r: httpx.Response, name: str) -> dict:
+    if r.status_code >= 400:
+        raise VideoError(f"{name} HTTP {r.status_code}: {r.text[:400]}")
+    return r.json()
+
+
+# ---------------------------------------------------------------- MuseAI (configurable)
+async def museai(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    """Generic async REST adapter. Defaults follow the common submit/poll pattern;
+    every path and JSON field can be remapped in the project's provider settings
+    so it matches the vendor's current API without touching code."""
+    s = {
+        "base_url": "https://api.museai.example/v1",
+        "create_path": "/video/generate",
+        "status_path": "/video/tasks/{id}",
+        "id_field": "id",
+        "status_field": "status",
+        "url_field": "video_url",
+        "success_values": "completed,succeeded,success,done",
+        "failure_values": "failed,error,cancelled",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        **ctx.settings,
+    }
+    if "example" in s["base_url"]:
+        raise VideoError("MuseAI base URL not configured. Open the project → Advanced provider settings.")
+    headers = {s["auth_header"]: f"{s['auth_prefix']}{ctx.api_key}"}
+    ok = {v.strip().lower() for v in s["success_values"].split(",")}
+    bad = {v.strip().lower() for v in s["failure_values"].split(",")}
+    async with httpx.AsyncClient(base_url=s["base_url"], timeout=HTTP_TIMEOUT, headers=headers) as c:
+        body = {"prompt": prompt, "aspect_ratio": ctx.aspect, "duration": ctx.seconds}
+        task_id = _dig(_check(await c.post(s["create_path"], json=body), "MuseAI"), s["id_field"])
+        if not task_id:
+            raise VideoError("MuseAI: no task id in response — check 'id_field'.")
+
+        async def fetch():
+            return _check(await c.get(s["status_path"].format(id=task_id)), "MuseAI")
+
+        def done(d):
+            st = str(_dig(d, s["status_field"]) or "").lower()
+            return "ok" if st in ok else "fail" if st in bad else None
+
+        result = await _poll(fetch, done, "MuseAI", ctx)
+    url = _dig(result, s["url_field"])
+    if not url:
+        raise VideoError("MuseAI: finished but no video URL — check 'url_field'.")
+    return await _download(url, out)
+
+
+# ---------------------------------------------------------------- Kling
+def _kling_token(access_key: str, secret_key: str) -> str:
+    import jwt
+
+    now = int(time.time())
+    return jwt.encode({"iss": access_key, "exp": now + 1800, "nbf": now - 5}, secret_key,
+                      algorithm="HS256", headers={"alg": "HS256", "typ": "JWT"})
+
+
+async def kling(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    if not (ctx.api_key and ctx.api_secret):
+        raise VideoError("Kling needs both Access Key and Secret Key.")
+    base = ctx.settings.get("base_url", "https://api-singapore.klingai.com")
+    model = ctx.settings.get("model", "kling-v2-1")
+
+    def headers():
+        return {"Authorization": f"Bearer {_kling_token(ctx.api_key, ctx.api_secret)}"}
+
+    async with httpx.AsyncClient(base_url=base, timeout=HTTP_TIMEOUT) as c:
+        body = {"model_name": model, "prompt": prompt[:2500], "aspect_ratio": ctx.aspect,
+                "duration": "10" if ctx.seconds > 5 else "5", "mode": ctx.settings.get("mode", "std")}
+        data = _check(await c.post("/v1/videos/text2video", json=body, headers=headers()), "Kling")
+        task_id = _dig(data, "data.task_id")
+        if not task_id:
+            raise VideoError(f"Kling: unexpected response {data}")
+
+        async def fetch():
+            return _check(await c.get(f"/v1/videos/text2video/{task_id}", headers=headers()), "Kling")
+
+        def done(d):
+            st = _dig(d, "data.task_status")
+            return "ok" if st == "succeed" else "fail" if st == "failed" else None
+
+        result = await _poll(fetch, done, "Kling", ctx)
+    return await _download(_dig(result, "data.task_result.videos.0.url"), out)
+
+
+# ---------------------------------------------------------------- Luma
+async def luma(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    base = "https://api.lumalabs.ai/dream-machine/v1"
+    headers = {"Authorization": f"Bearer {ctx.api_key}"}
+    async with httpx.AsyncClient(base_url=base, timeout=HTTP_TIMEOUT, headers=headers) as c:
+        body = {"prompt": prompt, "model": ctx.settings.get("model", "ray-2"), "aspect_ratio": ctx.aspect,
+                "duration": "9s" if ctx.seconds > 5 else "5s", "resolution": ctx.settings.get("resolution", "720p")}
+        gen_id = _check(await c.post("/generations", json=body), "Luma").get("id")
+
+        async def fetch():
+            return _check(await c.get(f"/generations/{gen_id}"), "Luma")
+
+        def done(d):
+            st = d.get("state")
+            return "ok" if st == "completed" else "fail" if st == "failed" else None
+
+        result = await _poll(fetch, done, "Luma", ctx)
+    return await _download(_dig(result, "assets.video"), out)
+
+
+# ---------------------------------------------------------------- Hailuo / MiniMax
+async def hailuo(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    base = ctx.settings.get("base_url", "https://api.minimax.io/v1")
+    headers = {"Authorization": f"Bearer {ctx.api_key}"}
+    async with httpx.AsyncClient(base_url=base, timeout=HTTP_TIMEOUT, headers=headers) as c:
+        body = {"model": ctx.settings.get("model", "MiniMax-Hailuo-02"), "prompt": prompt[:2000],
+                "duration": 10 if ctx.seconds > 6 else 6, "resolution": ctx.settings.get("resolution", "768P")}
+        task_id = _check(await c.post("/video_generation", json=body), "Hailuo").get("task_id")
+        if not task_id:
+            raise VideoError("Hailuo: no task_id returned")
+
+        async def fetch():
+            return _check(await c.get("/query/video_generation", params={"task_id": task_id}), "Hailuo")
+
+        def done(d):
+            st = d.get("status")
+            return "ok" if st == "Success" else "fail" if st == "Fail" else None
+
+        result = await _poll(fetch, done, "Hailuo", ctx)
+        file_info = _check(await c.get("/files/retrieve", params={"file_id": result["file_id"]}), "Hailuo")
+    return await _download(_dig(file_info, "file.download_url"), out)
+
+
+# ---------------------------------------------------------------- Pexels (free stock)
+async def pexels(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    """Searches stock footage using the scene's short keyword query."""
+    orientation = "portrait" if ctx.aspect == "9:16" else "landscape"
+    query = ctx.settings.get("_keywords") or " ".join(prompt.split()[:4])
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as c:
+        for q in (query, " ".join(query.split()[:2]), query.split()[0] if query.split() else "nature"):
+            d = _check(await c.get("https://api.pexels.com/videos/search", headers={"Authorization": ctx.api_key},
+                                   params={"query": q, "orientation": orientation, "per_page": 15}), "Pexels")
+            videos = d.get("videos", [])
+            if videos:
+                break
+        else:
+            raise VideoError(f"Pexels: no footage for '{query}'")
+    video = random.choice(videos[:8])
+    files = [f for f in video.get("video_files", []) if f.get("file_type") == "video/mp4" and f.get("height")]
+    target = 1920 if ctx.aspect == "9:16" else 1080
+    best = min(files, key=lambda f: abs(max(f["height"], f["width"]) - target))
+    return await _download(best["link"], out)
+
+
+# ---------------------------------------------------------------- Local (testing)
+async def local(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    from ..pipeline.ffmpeg import make_test_clip
+
+    await asyncio.to_thread(make_test_clip, out, ctx.aspect, ctx.seconds, seed=hash(prompt))
+    return out
+
+
+GENERATORS = {"museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "local": local}
+
+
+async def generate_scene(provider: str, prompt: str, out: Path, ctx: VideoContext, retries: int = 2) -> Path:
+    if provider not in GENERATORS:
+        raise VideoError(f"Unknown video provider '{provider}'")
+    if VIDEO_PROVIDERS[provider].get("needs_key") and not ctx.api_key:
+        raise VideoError(f"No video API key set for {VIDEO_PROVIDERS[provider]['label']}")
+    last: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            return await GENERATORS[provider](prompt, out, ctx)
+        except (VideoError, httpx.HTTPError) as exc:
+            last = exc
+            ctx.log(f"Scene render attempt {attempt + 1} failed: {exc}")
+            await asyncio.sleep(15 * (attempt + 1))
+    raise VideoError(str(last))

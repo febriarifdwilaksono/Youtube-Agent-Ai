@@ -1,0 +1,174 @@
+"""Job orchestrator: topic -> script -> (voice ‖ video scenes) -> stitch -> upload.
+
+Checkpointed: a retried job reuses its saved script, already-rendered scene files
+and the finished MP4, so a failure at the upload step never re-pays for AI renders.
+"""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import random
+import shutil
+from pathlib import Path
+
+from ..config import MAX_JOB_ATTEMPTS, MUSIC_DIR, OUTPUT_DIR, WORK_DIR, KEEP_VIDEOS_DAYS
+from ..db import Job, Project, Topic, log, select, session_scope, utcnow
+from ..routers.video import VideoContext, generate_scene
+from ..routers.voice import synthesize
+from . import content, ffmpeg, youtube
+
+
+def _set(job_id: int, **fields) -> None:
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        for k, v in fields.items():
+            setattr(job, k, v)
+
+
+async def _gather_limited(coros, limit: int):
+    sem = asyncio.Semaphore(limit)
+
+    async def run(c):
+        async with sem:
+            return await c
+
+    return await asyncio.gather(*(run(c) for c in coros))
+
+
+async def _run(job_id: int) -> None:
+    with session_scope() as s:
+        job = s.get(Job, job_id)
+        p = s.get(Project, job.project_id)
+        s.expunge(p)
+        topic_id, script_json, output_path = job.topic_id, job.script_json, job.output_path
+
+    pid = p.project_id
+    say = lambda m, lvl="INFO": log(m, lvl, project_id=pid, job_id=job_id)
+    llm_key = p.get_secret("llm_api_key")
+    aspect = "9:16" if p.video_format == "shorts" else "16:9"
+    work = WORK_DIR / f"job_{job_id}"
+    work.mkdir(parents=True, exist_ok=True)
+
+    # 1) TOPIC ------------------------------------------------------------------
+    if not topic_id:
+        _set(job_id, stage="topic")
+        with session_scope() as s:
+            past = list(s.scalars(select(Topic.title).where(Topic.project_id == pid).order_by(Topic.id)))
+        t = await content.generate_topic(p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, past)
+        with session_scope() as s:
+            row = Topic(project_id=pid, title=t["title"], angle=t["angle"])
+            s.add(row)
+            s.flush()
+            topic_id = row.id
+        _set(job_id, topic_id=topic_id)
+        say(f"New topic: {t['title']}")
+    with session_scope() as s:
+        trow = s.get(Topic, topic_id)
+        topic = {"title": trow.title, "angle": trow.angle}
+
+    # 2) SCRIPT + SEO -----------------------------------------------------------
+    if script_json:
+        script = json.loads(script_json)
+    else:
+        _set(job_id, stage="script")
+        script = await content.generate_script(
+            p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, topic,
+            p.scenes_per_video, p.target_seconds, aspect)
+        _set(job_id, script_json=json.dumps(script, ensure_ascii=False), video_title=script["seo"]["title"])
+        say(f"Script ready: {len(script['scenes'])} scenes — {script['seo']['title']}")
+    scenes = script["scenes"]
+
+    # 3) VOICE + VIDEO in parallel ---------------------------------------------
+    final = Path(output_path) if output_path else None
+    if not (final and final.exists()):
+        _set(job_id, stage="assets")
+        audio_key = p.get_secret("audio_api_key")
+        base_ctx = VideoContext(
+            api_key=p.get_secret("video_api_key"), api_secret=p.get_secret("video_api_secret"),
+            aspect=aspect, seconds=int(p.video_settings.get("clip_seconds", 5)),
+            settings=p.video_settings, log=say)
+
+        async def voice(i: int, sc: dict) -> Path:
+            out = work / f"voice_{i:02}.mp3"
+            if out.exists() and out.stat().st_size > 1000:
+                return out
+            return await synthesize(p.voice_provider, audio_key, p.voice_name, sc["narration"], out)
+
+        async def video(i: int, sc: dict) -> Path:
+            out = work / f"scene_{i:02}.mp4"
+            if out.exists() and out.stat().st_size > 10_000:
+                return out
+            ctx = dataclasses.replace(base_ctx, settings={**base_ctx.settings, "_keywords": sc["keywords"]})
+            path = await generate_scene(p.video_provider, sc["visual_prompt"], out, ctx)
+            say(f"Scene {i + 1}/{len(scenes)} rendered")
+            return path
+
+        parallel = int(p.video_settings.get("max_parallel", 3))
+        say(f"Rendering {len(scenes)} scenes with {p.video_provider} (max {parallel} at once) + voice with {p.voice_provider}")
+        audio_files, clips = await asyncio.gather(
+            _gather_limited([voice(i, sc) for i, sc in enumerate(scenes)], 4),
+            _gather_limited([video(i, sc) for i, sc in enumerate(scenes)], parallel),
+        )
+
+        # 4) POST-PRODUCTION ------------------------------------------------------
+        _set(job_id, stage="stitch")
+        music = None
+        if p.background_music:
+            tracks = sorted(MUSIC_DIR.glob("*.mp3"))
+            music = random.choice(tracks) if tracks else None
+            if not tracks:
+                say("Background music is on but data/music has no .mp3 files — skipping music", "WARN")
+        final = OUTPUT_DIR / f"p{pid}_job{job_id}_{ffmpeg.safe_filename(script['seo']['title'])}.mp4"
+        await asyncio.to_thread(
+            ffmpeg.stitch, list(clips), list(audio_files), [sc["narration"] for sc in scenes],
+            final, aspect, work, p.burn_captions, music)
+        _set(job_id, output_path=str(final))
+        say(f"Video stitched ({ffmpeg.probe_duration(final):.0f}s): {final.name}")
+
+    # 5) UPLOAD -----------------------------------------------------------------
+    if p.auto_upload:
+        _set(job_id, stage="upload")
+        with session_scope() as s:
+            token_json = s.get(Project, pid).get_secret("youtube_tokens")
+        creds, refreshed = youtube.load_credentials(token_json)
+        if refreshed:
+            with session_scope() as s:
+                s.get(Project, pid).set_secret("youtube_tokens", refreshed)
+        seo = script["seo"]
+        vid = await asyncio.to_thread(
+            youtube.upload_video, creds, final, seo["title"], seo["description"], seo["tags"],
+            p.category_id, p.privacy_status, say)
+        _set(job_id, youtube_video_id=vid)
+        say(f"Uploaded: https://youtu.be/{vid} ({p.privacy_status})")
+        if KEEP_VIDEOS_DAYS == 0:
+            final.unlink(missing_ok=True)
+    else:
+        say("Auto-upload is off — video kept in data/output for manual review.")
+
+    shutil.rmtree(work, ignore_errors=True)
+
+
+def run_job(job_id: int) -> None:
+    """Thread entry point used by the worker. Never raises."""
+    try:
+        asyncio.run(_run(job_id))
+        _set(job_id, status="done", stage="done", finished_at=utcnow(), error="")
+    except Exception as exc:  # noqa: BLE001 — every failure is recorded and retried
+        with session_scope() as s:
+            job = s.get(Job, job_id)
+            pid = job.project_id
+            msg = f"{type(exc).__name__}: {exc}"
+            job.error = msg[:4000]
+            auth_problem = isinstance(exc, youtube.YouTubeAuthError)
+            if job.attempts < MAX_JOB_ATTEMPTS and not auth_problem:
+                from datetime import timedelta
+
+                job.status = "queued"
+                job.not_before = utcnow() + timedelta(minutes=30 * job.attempts)
+                retry = f" — retry {job.attempts + 1}/{MAX_JOB_ATTEMPTS} in {30 * job.attempts} min"
+            else:
+                job.status = "failed"
+                job.finished_at = utcnow()
+                retry = " — giving up"
+        log(f"Job failed at stage '{job.stage}': {msg}{retry}", "ERROR", project_id=pid, job_id=job_id)
