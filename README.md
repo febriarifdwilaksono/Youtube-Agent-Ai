@@ -49,8 +49,8 @@ You give it a niche. Every day it invents a new topic, writes the script, record
 
 **Option B, with Git:**
 ```bash
-git clone https://github.com/<your-seller-account>/autovid-ai-agent.git
-cd autovid-ai-agent
+git clone https://github.com/febriarifdwilaksono/Youtube-Agent-Ai.git
+cd Youtube-Agent-Ai
 ```
 
 ---
@@ -230,7 +230,7 @@ The worker cleans up on its own every night: finished MP4s older than `KEEP_VIDE
 Any Ubuntu VPS with 2 vCPU and 4 GB RAM works.
 ```bash
 curl -fsSL https://get.docker.com | sh
-git clone https://github.com/<your-seller-account>/autovid-ai-agent.git && cd autovid-ai-agent
+git clone https://github.com/febriarifdwilaksono/Youtube-Agent-Ai.git && cd Youtube-Agent-Ai
 cp .env.example .env && nano .env      # set DASHBOARD_PASSWORD
 docker compose up -d --build
 ```
@@ -273,7 +273,7 @@ Automation does not exempt a channel from YouTube's policies. To keep your chann
 
 ### Directory structure
 ```
-autovid-ai-agent/
+Youtube-Agent-Ai/
 ├── docker-compose.yml          # dashboard + worker services, shared ./data volume
 ├── docker/
 │   └── Dockerfile              # python:3.12-slim + FFmpeg + fonts
