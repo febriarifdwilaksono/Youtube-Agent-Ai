@@ -54,9 +54,25 @@ def exchange_code(client_config: dict, code: str) -> tuple[str, str]:
     return creds.to_json(), channel_title(creds)
 
 
+FRIENDLY_ERRORS = {
+    "authenticatedUserAccountSuspended": "This YouTube channel is suspended by YouTube. Pick a different channel.",
+    "authenticatedUserAccountClosed": "This YouTube channel was closed. Pick a different channel.",
+    "youtubeSignupRequired": "This Google account has no YouTube channel yet. Create one on youtube.com first.",
+}
+
+
 def channel_title(creds: Credentials) -> str:
     yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
-    items = yt.channels().list(part="snippet", mine=True).execute().get("items", [])
+    try:
+        items = yt.channels().list(part="snippet", mine=True).execute().get("items", [])
+    except HttpError as exc:
+        try:
+            reason = json.loads(exc.content)["error"]["errors"][0]["reason"]
+        except Exception:
+            reason = ""
+        if reason in FRIENDLY_ERRORS:
+            raise YouTubeAuthError(FRIENDLY_ERRORS[reason]) from exc
+        raise
     return items[0]["snippet"]["title"] if items else "(no channel on this Google account)"
 
 
