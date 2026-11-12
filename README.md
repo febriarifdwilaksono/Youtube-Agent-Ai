@@ -6,7 +6,7 @@ You give it a niche. Every day it invents a new topic, writes the script, record
 - 🖥️ Simple web dashboard, no coding needed
 - 📦 One-command install with Docker (Python and FFmpeg are already inside)
 - 📺 Run many channels at once, each with its own niche, API keys and schedule
-- 🔀 Choose your providers: Claude / GPT-4o-mini / Groq · Edge-TTS (free) / ElevenLabs / OpenAI · MuseAI / Kling / Luma / Hailuo / Pexels (free)
+- 🔀 Choose your providers: Claude / GPT-4o-mini / Groq · Edge-TTS (free) / ElevenLabs / OpenAI · MuseAI / Kling / Luma / Hailuo / Pixabay & Pexels (free)
 - ♻️ Built to run unattended for months: automatic retries, crash recovery and nightly disk cleanup
 
 ---
@@ -35,7 +35,7 @@ You give it a niche. Every day it invents a new topic, writes the script, record
 | **Docker Desktop** (Windows/macOS) or **Docker Engine** (Linux) | Free: https://www.docker.com/products/docker-desktop |
 | A Google account that owns a YouTube channel | Used for uploading |
 | At least one **LLM API key** | Anthropic, OpenAI or Groq (Groq has a free tier) |
-| *(optional)* Voice and video API keys | You can start 100% free with Edge-TTS plus Pexels or Local clips |
+| *(optional)* Voice and video API keys | You can start 100% free with Edge-TTS plus Pixabay or Local clips |
 
 > **Windows users:** during Docker Desktop setup, keep **"Use WSL 2"** ticked. Restart your PC after installing.
 
@@ -186,7 +186,8 @@ Keys are saved **per project** and **encrypted** in the database. Each channel c
 | Video | Kling AI | Kling developer console (Access Key + Secret Key) | per clip |
 | Video | Luma Dream Machine | lumalabs.ai/api | per clip |
 | Video | Hailuo (MiniMax) | MiniMax platform | per clip |
-| Video | Pexels stock | pexels.com/api | free |
+| Video | Pixabay stock | log in at pixabay.com → pixabay.com/api/docs | free |
+| Video | Pexels stock | pexels.com/api (new keys paused by Pexels in 2026) | free |
 | Video | Local test clips | none | free (placeholder only) |
 
 **Model names** can be edited per project (*Model name* field). When a provider retires a model, type the new name. No update is needed.

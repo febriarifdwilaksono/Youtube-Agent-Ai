@@ -27,7 +27,9 @@ VIDEO_PROVIDERS: dict[str, dict] = {
               "help": "Needs Access Key + Secret Key from the Kling developer console."},
     "luma": {"label": "Luma Dream Machine", "needs_key": True, "help": "API key from lumalabs.ai/api."},
     "hailuo": {"label": "Hailuo (MiniMax)", "needs_key": True, "help": "API key from the MiniMax platform."},
-    "pexels": {"label": "Pexels stock footage (free)", "needs_key": True,
+    "pixabay": {"label": "Pixabay stock footage (free)", "needs_key": True,
+                "help": "Free API key: log in at pixabay.com, then open pixabay.com/api/docs — your key is shown there."},
+    "pexels": {"label": "Pexels stock footage (free, existing keys only)", "needs_key": True,
                "help": "Free API key from pexels.com/api. Real stock clips, no AI rendering cost."},
     "local": {"label": "Local test clips (no API, for testing)", "needs_key": False,
               "help": "Generates simple animated backgrounds with FFmpeg. Use it to test your setup for free."},
@@ -245,6 +247,28 @@ async def pexels(prompt: str, out: Path, ctx: VideoContext) -> Path:
     return await _download(best["link"], out)
 
 
+# ---------------------------------------------------------------- Pixabay (free stock)
+async def pixabay(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    query = ctx.settings.get("_keywords") or " ".join(prompt.split()[:4])
+    words = query.split()
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as c:
+        for q in (query, " ".join(words[:2]), words[0] if words else "nature"):
+            d = _check(await c.get("https://pixabay.com/api/videos/",
+                                   params={"key": ctx.api_key, "q": q[:100], "per_page": 20, "safesearch": "true"}),
+                       "Pixabay")
+            hits = d.get("hits", [])
+            if hits:
+                break
+        else:
+            raise VideoError(f"Pixabay: no footage for '{query}'")
+    want_portrait = ctx.aspect == "9:16"
+    # Prefer clips whose orientation matches the target frame; we crop the rest.
+    matching = [h for h in hits if (h["videos"]["medium"]["height"] > h["videos"]["medium"]["width"]) == want_portrait]
+    hit = random.choice((matching or hits)[:8])
+    files = [f for f in (hit["videos"].get(k) for k in ("large", "medium", "small")) if f and f.get("url")]
+    return await _download(files[0]["url"], out)
+
+
 # ---------------------------------------------------------------- Local (testing)
 async def local(prompt: str, out: Path, ctx: VideoContext) -> Path:
     from ..pipeline.ffmpeg import make_test_clip
@@ -253,7 +277,7 @@ async def local(prompt: str, out: Path, ctx: VideoContext) -> Path:
     return out
 
 
-GENERATORS = {"museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "local": local}
+GENERATORS = {"museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "pixabay": pixabay, "local": local}
 
 
 async def generate_scene(provider: str, prompt: str, out: Path, ctx: VideoContext, retries: int = 2) -> Path:
