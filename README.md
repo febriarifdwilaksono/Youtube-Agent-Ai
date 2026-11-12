@@ -83,6 +83,8 @@ Both restart on their own after a reboot, as long as Docker Desktop starts with 
 
 All your data (database, encrypted keys, videos) lives in the `data/` folder next to `docker-compose.yml`.
 
+**Without Docker (Windows):** if you already have Python 3.11+ and FFmpeg installed, double-click `start-windows.bat`. It installs everything on first run and opens the dashboard.
+
 ---
 
 ## 4. Set up the YouTube API in Google Cloud Console

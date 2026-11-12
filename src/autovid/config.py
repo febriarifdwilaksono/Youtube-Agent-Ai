@@ -4,6 +4,22 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_dotenv(path: Path) -> None:
+    """Read .env when running without Docker (Docker passes it via env_file)."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, _, value = line.partition("=")
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv(ROOT / ".env")
+
 
 def _int(name: str, default: int) -> int:
     try:
@@ -12,7 +28,7 @@ def _int(name: str, default: int) -> int:
         return default
 
 
-DATA_DIR = Path(os.getenv("AUTOVID_DATA_DIR", Path(__file__).resolve().parents[2] / "data"))
+DATA_DIR = Path(os.getenv("AUTOVID_DATA_DIR") or ROOT / "data")
 DB_PATH = DATA_DIR / "autovid.db"
 WORK_DIR = DATA_DIR / "work"          # per-job temporary files
 OUTPUT_DIR = DATA_DIR / "output"      # finished MP4s

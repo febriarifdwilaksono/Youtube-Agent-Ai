@@ -302,10 +302,16 @@ def page_projects() -> None:
                 log(f"Autopilot {'paused' if p.active else 'activated'}", project_id=p.project_id)
                 st.rerun()
         if c2.button("🎬 Generate a video now"):
-            with session_scope() as s:
-                s.add(Job(project_id=p.project_id, status="queued"))
-            log("Manual video requested from dashboard", project_id=p.project_id)
-            st.success("Queued — the worker starts it within a minute. Watch the Logs page.")
+            from autovid.pipeline.runner import preflight
+
+            problems = preflight(p)
+            if problems:
+                st.error("Cannot start yet: " + " ".join(problems))
+            else:
+                with session_scope() as s:
+                    s.add(Job(project_id=p.project_id, status="queued"))
+                log("Manual video requested from dashboard", project_id=p.project_id)
+                st.success("Queued — the worker starts it within a minute. Watch the Logs page.")
         c3.metric("Status", "🟢 Active" if p.active else "⚪ Paused")
         c4.metric("YouTube", p.youtube_channel_title or "not connected")
 

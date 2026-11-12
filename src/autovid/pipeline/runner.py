@@ -14,9 +14,30 @@ from pathlib import Path
 
 from ..config import MAX_JOB_ATTEMPTS, MUSIC_DIR, OUTPUT_DIR, WORK_DIR, KEEP_VIDEOS_DAYS
 from ..db import Job, Project, Topic, log, select, session_scope, utcnow
-from ..routers.video import VideoContext, generate_scene
-from ..routers.voice import synthesize
+from ..routers.video import VIDEO_PROVIDERS, VideoContext, generate_scene
+from ..routers.voice import VOICE_PROVIDERS, synthesize
 from . import content, ffmpeg, youtube
+
+
+class ConfigError(RuntimeError):
+    """A setup problem (missing key, YouTube not connected). Retrying cannot fix it."""
+
+
+def preflight(p: Project) -> list[str]:
+    """Problems that would make a job fail. Checked before spending any API money."""
+    problems = []
+    if not p.get_secret("llm_api_key"):
+        problems.append("LLM API key is missing.")
+    if VOICE_PROVIDERS.get(p.voice_provider, {}).get("needs_key") and not p.get_secret("audio_api_key"):
+        problems.append("Voice API key is missing.")
+    meta = VIDEO_PROVIDERS.get(p.video_provider, {})
+    if meta.get("needs_key") and not p.get_secret("video_api_key"):
+        problems.append("Video API key is missing.")
+    if meta.get("needs_secret") and not p.get_secret("video_api_secret"):
+        problems.append("Video secret key is missing.")
+    if p.auto_upload and not p.youtube_connected:
+        problems.append("YouTube is not connected (or turn off automatic upload).")
+    return problems
 
 
 def _set(job_id: int, **fields) -> None:
@@ -44,6 +65,9 @@ async def _run(job_id: int) -> None:
         topic_id, script_json, output_path = job.topic_id, job.script_json, job.output_path
 
     pid = p.project_id
+    problems = preflight(p)
+    if problems:
+        raise ConfigError(" ".join(problems))
     say = lambda m, lvl="INFO": log(m, lvl, project_id=pid, job_id=job_id)
     llm_key = p.get_secret("llm_api_key")
     aspect = "9:16" if p.video_format == "shorts" else "16:9"
@@ -160,7 +184,9 @@ def run_job(job_id: int) -> None:
             pid = job.project_id
             msg = f"{type(exc).__name__}: {exc}"
             job.error = msg[:4000]
-            auth_problem = isinstance(exc, youtube.YouTubeAuthError)
+            text = str(exc)
+            auth_problem = isinstance(exc, (youtube.YouTubeAuthError, ConfigError)) or any(
+                code in text for code in (" 401", " 403", "invalid x-api-key", "Incorrect API key"))
             if job.attempts < MAX_JOB_ATTEMPTS and not auth_problem:
                 from datetime import timedelta
 
@@ -170,5 +196,5 @@ def run_job(job_id: int) -> None:
             else:
                 job.status = "failed"
                 job.finished_at = utcnow()
-                retry = " — giving up"
+                retry = " — fix the project settings, then press Retry" if auth_problem else " — giving up"
         log(f"Job failed at stage '{job.stage}': {msg}{retry}", "ERROR", project_id=pid, job_id=job_id)

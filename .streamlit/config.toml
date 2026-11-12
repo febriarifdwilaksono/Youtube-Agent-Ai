@@ -10,3 +10,6 @@ gatherUsageStats = false
 [theme]
 base = "dark"
 primaryColor = "#FF4B4B"
+
+[client]
+toolbarMode = "viewer"
