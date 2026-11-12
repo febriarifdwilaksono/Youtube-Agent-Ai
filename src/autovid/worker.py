@@ -42,21 +42,51 @@ def parse_times(spec: str) -> list[tuple[int, int]]:
     return sorted(set(out))
 
 
-def due_slots(project: Project, now_utc: datetime, times: str | None = None) -> list[datetime]:
-    """Naive-UTC datetimes of slots that are due now (within the grace window)."""
+def _tz(project: Project) -> ZoneInfo:
     try:
-        tz = ZoneInfo(project.timezone or "UTC")
+        return ZoneInfo(project.timezone or "UTC")
     except Exception:
-        tz = ZoneInfo("UTC")
-    aware_now = now_utc.replace(tzinfo=timezone.utc)
-    local_today = aware_now.astimezone(tz).date()
-    slots = []
-    for day in (local_today - timedelta(days=1), local_today):
-        for h, m in parse_times(project.post_times if times is None else times):
-            slot = datetime(day.year, day.month, day.day, h, m, tzinfo=tz).astimezone(timezone.utc)
-            if timedelta(0) <= aware_now - slot <= timedelta(minutes=MISSED_SLOT_GRACE_MINUTES):
-                slots.append(slot.replace(tzinfo=None))
-    return slots
+        return ZoneInfo("UTC")
+
+
+def release_times(project: Project, start_utc: datetime, end_utc: datetime,
+                  times: str, days: str) -> list[datetime]:
+    """Naive-UTC release times between start and end on the allowed weekdays (0=Mon)."""
+    tz = _tz(project)
+    allowed = {int(d) for d in (days or "0123456") if d.isdigit()}
+    a = start_utc.replace(tzinfo=timezone.utc).astimezone(tz).date()
+    b = end_utc.replace(tzinfo=timezone.utc).astimezone(tz).date()
+    out, day = [], a
+    while day <= b:
+        if day.weekday() in allowed:
+            for h, m in parse_times(times):
+                t = datetime(day.year, day.month, day.day, h, m, tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+                if start_utc <= t <= end_utc:
+                    out.append(t)
+        day += timedelta(days=1)
+    return sorted(out)
+
+
+def lead_for(project: Project) -> timedelta:
+    """Scheduled mode builds the video ahead of its release time; immediate mode at release time."""
+    return timedelta(minutes=max(project.lead_minutes or 0, 20)) if project.release_mode == "scheduled" else timedelta(0)
+
+
+def due_slots(project: Project, now_utc: datetime, times: str | None = None, days: str | None = None) -> list[datetime]:
+    """Release times whose build moment (release - lead) has come, within the grace window."""
+    lead = lead_for(project)
+    grace = timedelta(minutes=MISSED_SLOT_GRACE_MINUTES)
+    return release_times(project, now_utc + lead - grace, now_utc + lead,
+                         project.post_times if times is None else times,
+                         project.main_days if days is None else days)
+
+
+def upcoming_releases(project: Project, now_utc: datetime, count: int = 8) -> list[tuple[datetime, str]]:
+    """Next planned releases (UTC, format) for the dashboard preview."""
+    end = now_utc + timedelta(days=14)
+    items = [(t, project.video_format) for t in release_times(project, now_utc, end, project.post_times, project.main_days)]
+    items += [(t, "shorts") for t in release_times(project, now_utc, end, project.shorts_post_times, project.shorts_days)]
+    return sorted(items)[:count]
 
 
 def enqueue_due() -> None:
@@ -65,7 +95,7 @@ def enqueue_due() -> None:
         for p in s.scalars(select(Project).where(Project.active.is_(True))):
             # Main schedule uses the project's format; the extra Shorts schedule always makes Shorts.
             slots = [(slot, p.video_format) for slot in due_slots(p, now)]
-            slots += [(slot, "shorts") for slot in due_slots(p, now, p.shorts_post_times)]
+            slots += [(slot, "shorts") for slot in due_slots(p, now, p.shorts_post_times, p.shorts_days)]
             for slot, fmt in slots:
                 exists = s.scalar(select(Job.id).where(Job.project_id == p.project_id, Job.scheduled_for == slot,
                                                        Job.video_format == fmt))
@@ -77,7 +107,8 @@ def enqueue_due() -> None:
                     s.add(Job(project_id=p.project_id, scheduled_for=slot, status="failed", video_format=fmt,
                               error="YouTube not connected", finished_at=now))
                     continue
-                s.add(Job(project_id=p.project_id, scheduled_for=slot, status="queued", video_format=fmt))
+                s.add(Job(project_id=p.project_id, scheduled_for=slot, status="queued", video_format=fmt,
+                          publish_at=slot))
                 log(f"Queued {'Short' if fmt == 'shorts' else 'long video'} for slot {slot:%Y-%m-%d %H:%M} UTC",
                     project_id=p.project_id)
 

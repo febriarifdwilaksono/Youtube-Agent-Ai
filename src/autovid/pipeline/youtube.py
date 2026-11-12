@@ -96,7 +96,9 @@ def load_credentials(token_json: str) -> tuple[Credentials, str | None]:
 def upload_video(
     creds: Credentials, file: Path, title: str, description: str, tags: list[str],
     category_id: str = "24", privacy: str = "private", log=print,
+    publish_at: str | None = None, notify_subscribers: bool = True,
 ) -> str:
+    """publish_at: RFC 3339 UTC time. YouTube keeps the video private and publishes it then."""
     yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
     body = {
         "snippet": {"title": title, "description": description, "tags": tags, "categoryId": category_id},
@@ -107,8 +109,12 @@ def upload_video(
             "containsSyntheticMedia": True,
         },
     }
+    if publish_at:
+        body["status"]["privacyStatus"] = "private"  # required by YouTube for scheduled release
+        body["status"]["publishAt"] = publish_at
     media = MediaFileUpload(str(file), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
-    request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    request = yt.videos().insert(part="snippet,status", body=body, media_body=media,
+                                 notifySubscribers=notify_subscribers)
 
     response, retries = None, 0
     while response is None:

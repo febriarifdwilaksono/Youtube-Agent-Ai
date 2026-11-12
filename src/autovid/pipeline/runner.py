@@ -6,6 +6,7 @@ and the finished MP4, so a failure at the upload step never re-pays for AI rende
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import dataclasses
 import json
 import random
@@ -63,6 +64,7 @@ async def _run(job_id: int) -> None:
         p = s.get(Project, job.project_id)
         s.expunge(p)
         topic_id, script_json, output_path = job.topic_id, job.script_json, job.output_path
+        publish_at = job.publish_at
         fmt = job.video_format or p.video_format
 
     pid = p.project_id
@@ -164,18 +166,48 @@ async def _run(job_id: int) -> None:
         if refreshed:
             with session_scope() as s:
                 s.get(Project, pid).set_secret("youtube_tokens", refreshed)
-        seo = script["seo"]
+        cfg = p.upload_cfg(fmt)
+        title, description, tags = apply_upload_cfg(script["seo"], cfg)
+        # Scheduled release: upload now as private, YouTube publishes at the planned time.
+        # Needs at least ~15 minutes in the future, otherwise publish right away. YouTube's scheduled
+        # release always goes PUBLIC, so only schedule when the format's visibility is public.
+        schedule = None
+        if (p.release_mode == "scheduled" and cfg["privacy"] == "public" and publish_at
+                and publish_at > utcnow() + timedelta(minutes=15)):
+            schedule = publish_at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
         vid = await asyncio.to_thread(
-            youtube.upload_video, creds, final, seo["title"], seo["description"], seo["tags"],
-            p.category_id, p.privacy_status, say)
+            youtube.upload_video, creds, final, title, description, tags,
+            cfg["category"], cfg["privacy"], say, schedule, bool(cfg.get("notify_subscribers", True)))
         _set(job_id, youtube_video_id=vid)
-        say(f"Uploaded: https://youtu.be/{vid} ({p.privacy_status})")
+        when = f"private now, goes public at {schedule} UTC" if schedule else cfg["privacy"]
+        say(f"Uploaded {'Short' if fmt == 'shorts' else 'long video'}: https://youtu.be/{vid} ({when})")
         if KEEP_VIDEOS_DAYS == 0:
             final.unlink(missing_ok=True)
     else:
         say("Auto-upload is off — video kept in data/output for manual review.")
 
     shutil.rmtree(work, ignore_errors=True)
+
+
+def apply_upload_cfg(seo: dict, cfg: dict) -> tuple[str, str, list[str]]:
+    """Title prefix/suffix, description footer and extra tags from the format's upload settings."""
+    title = f"{cfg.get('title_prefix', '').strip()} {seo['title']} {cfg.get('title_suffix', '').strip()}".strip()
+    if len(title) > 100:  # keep the prefix/suffix, shorten the AI title
+        room = 100 - len(title) + len(seo["title"]) - 1
+        title = f"{cfg.get('title_prefix', '').strip()} {seo['title'][:max(room, 10)]}… " \
+                f"{cfg.get('title_suffix', '').strip()}".strip()[:100]
+    description = seo["description"]
+    footer = str(cfg.get("description_footer", "")).strip()
+    if footer:
+        description = f"{description}\n\n{footer}"[:4900]
+    tags = list(seo["tags"])
+    total = sum(len(t) + 1 for t in tags)
+    for t in str(cfg.get("extra_tags", "")).split(","):
+        t = t.strip().replace("<", "").replace(">", "")[:60]
+        if t and t not in tags and total + len(t) + 1 <= 480:
+            tags.append(t)
+            total += len(t) + 1
+    return title, description, tags
 
 
 def run_job(job_id: int) -> None:

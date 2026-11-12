@@ -175,10 +175,21 @@ Every project can make **YouTube Shorts** (9:16), **long videos** (16:9) or both
 - Shorts get their own length/scene settings, a Shorts-style script (hook in the first 2 seconds, one idea, loopable ending), big 3-word captions and `#Shorts`.
 - Use **📱 Generate a Short now** or **🖥️ Generate long video now** to test each format.
 
+### 🗓️ Release schedule
+- Pick the **timezone**, **times** and **days of the week** separately for the main format and for extra Shorts.
+- **Release mode**:
+  - *Publish as soon as the video is ready*: the video is made and uploaded at the release time.
+  - *Schedule release on YouTube*: the video is made earlier (lead time, default 90 minutes) and uploaded as private with a YouTube release time, so it goes live exactly on schedule. YouTube only schedules **public** releases, so this applies to formats whose visibility is Public.
+- The dashboard previews the next releases.
+
+### 📤 Upload settings (separate for Shorts and long videos)
+Visibility, category, notify subscribers, title prefix/suffix, a description footer added to every video and extra tags.
+
 ### 🧬 Brand DNA
 Open **🧬 Brand DNA** to give each channel its own personality: positioning, audience, tone, content pillars, style rules, things to avoid, title style, reference titles, signature lines and fixed hashtags.
 - **📺 Analyse my connected channel** reads the channel description and its latest 30 video titles and writes the Brand DNA for you.
 - **🧠 Build from niche + my notes** works for brand-new channels: paste reference titles or notes about channels you want to sound like.
+- **📎 Upload brand documents** (PDF, Word, TXT, Markdown, CSV, JSON): a brand book, style guide or example scripts. AI screens them, keeps what matters for writing videos (ignores prices, contacts, legal text) and merges it into the current Brand DNA.
 - Review, edit and **Save**. Every new topic, script, title and description follows it. AutoVid's honesty rules always win: it never presents invented stories as real.
 
 ---

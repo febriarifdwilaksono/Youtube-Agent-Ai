@@ -60,6 +60,11 @@ class Project(Base):
     shorts_seconds: Mapped[int] = mapped_column(Integer, default=45)
     shorts_post_times: Mapped[str] = mapped_column(String(200), default="")  # extra Shorts slots
     brand_dna_json: Mapped[str] = mapped_column(Text, default="{}")
+    upload_settings_json: Mapped[str] = mapped_column(Text, default="{}")  # {"shorts": {...}, "long": {...}}
+    main_days: Mapped[str] = mapped_column(String(7), default="0123456")    # 0=Mon … 6=Sun
+    shorts_days: Mapped[str] = mapped_column(String(7), default="0123456")
+    release_mode: Mapped[str] = mapped_column(String(12), default="immediate")  # immediate | scheduled
+    lead_minutes: Mapped[int] = mapped_column(Integer, default=90)
     burn_captions: Mapped[bool] = mapped_column(Boolean, default=True)
     background_music: Mapped[bool] = mapped_column(Boolean, default=False)
     post_times: Mapped[str] = mapped_column(String(200), default="09:00")  # "09:00,18:00"
@@ -93,6 +98,19 @@ class Project(Base):
             return json.loads(self.brand_dna_json or "{}")
         except json.JSONDecodeError:
             return {}
+
+    def upload_cfg(self, fmt: str) -> dict:
+        """Upload settings for a format, with sensible defaults."""
+        try:
+            all_cfg = json.loads(self.upload_settings_json or "{}")
+        except json.JSONDecodeError:
+            all_cfg = {}
+        key = "shorts" if fmt == "shorts" else "long"
+        base = {"privacy": self.privacy_status or "private", "category": self.category_id or "24",
+                "title_prefix": "", "title_suffix": "", "description_footer": "", "extra_tags": "",
+                "notify_subscribers": True}
+        base.update({k: v for k, v in (all_cfg.get(key) or {}).items() if v is not None})
+        return base
 
     def length_for(self, fmt: str) -> tuple[int, int]:
         """(scenes, seconds) for a video format."""
@@ -135,6 +153,7 @@ class Job(Base):
     output_path: Mapped[str] = mapped_column(String(500), default="")
     youtube_video_id: Mapped[str] = mapped_column(String(40), default="")
     video_format: Mapped[str] = mapped_column(String(10), default="")  # "" = project's main format
+    publish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # planned release (UTC)
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

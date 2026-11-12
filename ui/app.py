@@ -230,32 +230,96 @@ def content_fields(p: Project | None, prefix: str) -> dict:
     return v
 
 
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+CATEGORIES = {"24": "Entertainment", "22": "People & Blogs", "27": "Education", "28": "Science & Tech",
+              "1": "Film & Animation", "26": "Howto & Style", "10": "Music", "20": "Gaming"}
+PRIVACY = ["private", "unlisted", "public"]
+
+
+def _days_picker(label: str, value: str, key: str) -> str:
+    picked = st.multiselect(label, DAY_NAMES, default=[DAY_NAMES[int(d)] for d in (value or "0123456") if d.isdigit()],
+                            key=key)
+    return "".join(str(DAY_NAMES.index(d)) for d in DAY_NAMES if d in picked)
+
+
 def schedule_fields(p: Project | None, prefix: str) -> dict:
     v: dict = {}
-    st.markdown("#### 🗓️ Autopilot schedule")
+    st.markdown("#### 🗓️ Release schedule")
     c1, c2 = st.columns(2)
-    v["post_times"] = c1.text_input("Main posting times (24h, comma-separated)", value=p.post_times if p else "09:00",
-                                    help="Videos in the main format. e.g. 09:00,15:00,21:00 → 3 per day",
-                                    key=f"{prefix}times")
-    v["shorts_post_times"] = st.text_input(
-        "Extra Shorts posting times (optional)", value=p.shorts_post_times if p else "",
-        help="Always makes Shorts. Use it to post Shorts next to long videos on the same channel, e.g. 12:00,19:00",
-        key=f"{prefix}stimes")
-    tz = p.timezone if p else "UTC"
-    v["timezone"] = c2.selectbox("Timezone", TIMEZONES, index=TIMEZONES.index(tz) if tz in TIMEZONES else 0,
+    tz = p.timezone if p else "Asia/Jakarta"
+    v["timezone"] = c1.selectbox("Timezone", TIMEZONES, index=TIMEZONES.index(tz) if tz in TIMEZONES else 0,
                                  key=f"{prefix}tz")
-    c1, c2, c3 = st.columns(3)
-    priv = ["private", "unlisted", "public"]
-    v["privacy_status"] = c1.selectbox("YouTube privacy", priv, index=priv.index(p.privacy_status) if p else 0,
-                                       key=f"{prefix}priv")
-    cats = {"24": "Entertainment", "22": "People & Blogs", "27": "Education", "28": "Science & Tech",
-            "1": "Film & Animation", "26": "Howto & Style"}
-    v["category_id"] = c2.selectbox("Category", list(cats), format_func=cats.get,
-                                    index=list(cats).index(p.category_id) if p and p.category_id in cats else 0,
-                                    key=f"{prefix}cat")
-    v["auto_upload"] = c3.checkbox("Upload to YouTube automatically", value=p.auto_upload if p else True,
+    modes = {"immediate": "Publish as soon as the video is ready",
+             "scheduled": "Schedule release on YouTube (build early, go live exactly on time)"}
+    mode = p.release_mode if p and p.release_mode in modes else "immediate"
+    v["release_mode"] = c2.radio("Release mode", list(modes), format_func=modes.get,
+                                 index=list(modes).index(mode), key=f"{prefix}rmode")
+    if v["release_mode"] == "scheduled":
+        v["lead_minutes"] = st.slider("Build the video this many minutes before release", 20, 360,
+                                      p.lead_minutes if p else 90, step=10, key=f"{prefix}lead",
+                                      help="Leaves time for rendering and retries. YouTube then publishes it at the "
+                                           "exact release time.")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Main format** releases")
+        v["post_times"] = st.text_input("Times (24h, comma-separated)", value=p.post_times if p else "09:00",
+                                        help="e.g. 09:00,15:00,21:00", key=f"{prefix}times")
+        v["main_days"] = _days_picker("Days", p.main_days if p else "0123456", f"{prefix}mdays")
+    with c2:
+        st.markdown("**Extra Shorts** releases (optional)")
+        v["shorts_post_times"] = st.text_input("Times (24h, comma-separated)", value=p.shorts_post_times if p else "",
+                                               help="Always makes Shorts, e.g. 12:00,19:00", key=f"{prefix}stimes")
+        v["shorts_days"] = _days_picker("Days", p.shorts_days if p else "0123456", f"{prefix}sdays")
+    if p:
+        from autovid.worker import upcoming_releases
+        from zoneinfo import ZoneInfo
+        from datetime import timezone as _utc
+
+        nxt = upcoming_releases(p, utcnow(), 6)
+        if nxt:
+            zone = ZoneInfo(p.timezone or "UTC")
+            st.caption("Next releases (saved settings): " + " · ".join(
+                f"{t.replace(tzinfo=_utc.utc).astimezone(zone):%a %d %b %H:%M} "
+                f"{'📱' if f == 'shorts' else '🖥️'}" for t, f in nxt))
+    v["auto_upload"] = st.checkbox("Upload to YouTube automatically", value=p.auto_upload if p else True,
                                    key=f"{prefix}up")
     return v
+
+
+def upload_fields(p: Project | None, prefix: str) -> dict:
+    """Separate YouTube upload settings for Shorts and long videos."""
+    st.markdown("#### 📤 Upload settings")
+    out = {}
+    tabs = st.tabs(["📱 Shorts", "🖥️ Long videos"])
+    for tab, fmt, key in ((tabs[0], "shorts", "shorts"), (tabs[1], "landscape", "long")):
+        cfg = p.upload_cfg(fmt) if p else {"privacy": "private", "category": "24", "title_prefix": "",
+                                           "title_suffix": "", "description_footer": "", "extra_tags": "",
+                                           "notify_subscribers": True}
+        with tab:
+            c1, c2, c3 = st.columns(3)
+            privacy = c1.selectbox("Visibility", PRIVACY, index=PRIVACY.index(cfg["privacy"]),
+                                   key=f"{prefix}{key}_priv",
+                                   help="Scheduled release mode only schedules PUBLIC videos (YouTube publishes "
+                                        "them at the release time). Private/unlisted videos upload directly.")
+            category = c2.selectbox("Category", list(CATEGORIES), format_func=CATEGORIES.get,
+                                    index=list(CATEGORIES).index(cfg["category"]) if cfg["category"] in CATEGORIES else 0,
+                                    key=f"{prefix}{key}_cat")
+            notify = c3.checkbox("Notify subscribers", value=bool(cfg.get("notify_subscribers", True)),
+                                 key=f"{prefix}{key}_notify")
+            c1, c2 = st.columns(2)
+            tp = c1.text_input("Title prefix (optional)", value=cfg.get("title_prefix", ""), key=f"{prefix}{key}_tp")
+            ts = c2.text_input("Title suffix (optional)", value=cfg.get("title_suffix", ""), key=f"{prefix}{key}_ts",
+                               placeholder="#shorts" if key == "shorts" else "| Channel name")
+            footer = st.text_area("Description footer (added to every description)",
+                                  value=cfg.get("description_footer", ""), key=f"{prefix}{key}_foot", height=80,
+                                  placeholder="Links, social media, disclaimer…")
+            tags = st.text_input("Extra tags (comma-separated)", value=cfg.get("extra_tags", ""),
+                                 key=f"{prefix}{key}_tags")
+        out[key] = {"privacy": privacy, "category": category, "notify_subscribers": notify, "title_prefix": tp,
+                    "title_suffix": ts, "description_footer": footer, "extra_tags": tags}
+    # long-video settings also fill the legacy columns used by older code paths
+    return {"upload_settings_json": json.dumps(out, ensure_ascii=False),
+            "privacy_status": out["long"]["privacy"], "category_id": out["long"]["category"]}
 
 
 def project_revision(p: Project) -> str:
@@ -288,7 +352,11 @@ def validate(v: dict) -> str | None:
         return "Shorts must be under 3 minutes — lower the Short length."
     from autovid.worker import parse_times
 
-    for field, label in (("post_times", "Main posting times"), ("shorts_post_times", "Extra Shorts posting times")):
+    if v["post_times"].strip() and not v.get("main_days"):
+        return "Pick at least one day for the main releases."
+    if v["shorts_post_times"].strip() and not v.get("shorts_days"):
+        return "Pick at least one day for the Shorts releases."
+    for field, label in (("post_times", "Main release times"), ("shorts_post_times", "Shorts release times")):
         raw = [t for t in v[field].replace(";", ",").split(",") if t.strip()]
         if len(parse_times(v[field])) != len(set(t.strip() for t in raw)):
             return f"{label}: use 24h times like 09:00,18:30."
@@ -308,6 +376,7 @@ def page_projects() -> None:
         v = content_fields(None, "n_")
         v |= provider_fields(None, "n_")
         v |= schedule_fields(None, "n_")
+        v |= upload_fields(None, "n_")
         if st.button("Create project", type="primary", key="create_btn"):
             err = validate(v)
             if err:
@@ -357,6 +426,7 @@ def page_projects() -> None:
             v = content_fields(p, pre)
             v |= provider_fields(p, pre)
             v |= schedule_fields(p, pre)
+            v |= upload_fields(p, pre)
             if st.button("Save changes", type="primary", key=f"{pre}save"):
                 err = validate(v)
                 if err:
@@ -449,14 +519,23 @@ def page_brand() -> None:
     rev = project_revision(p)
 
     with st.expander("✨ Build it automatically", expanded=not any(dna.values()) if dna else True):
+        from autovid.pipeline.brand import DOC_TYPES, extract_text
+
+        files = st.file_uploader("📎 Upload brand documents (brand book, style guide, script examples, notes)",
+                                 type=DOC_TYPES, accept_multiple_files=True, key=f"bfiles_{p.project_id}",
+                                 help="PDF, Word (.docx), TXT, Markdown, CSV or JSON. AI screens them and keeps "
+                                      "only what matters for writing videos.")
         notes = st.text_area("Your notes or reference material (optional)", key=f"bnotes_{p.project_id}",
                              placeholder="e.g. links/titles of channels you want to sound like, your audience, "
                                          "words you always use, things to avoid…", height=110)
-        c1, c2 = st.columns(2)
-        from_channel = c1.button("📺 Analyse my connected channel", disabled=not p.youtube_connected,
+        keep = st.checkbox("Merge with the current Brand DNA (keep what is already right)",
+                           value=bool(dna and any(dna.values())), key=f"bmerge_{p.project_id}")
+        c1, c2, c3 = st.columns(3)
+        from_docs = c1.button("📎 Screen documents & apply", disabled=not files, type="primary")
+        from_channel = c2.button("📺 Analyse my connected channel", disabled=not p.youtube_connected,
                                  help="Reads the channel description and its latest 30 video titles.")
-        from_notes = c2.button("🧠 Build from niche + my notes")
-        if from_channel or from_notes:
+        from_notes = c3.button("🧠 Build from niche + my notes")
+        if from_docs or from_channel or from_notes:
             key = p.get_secret("llm_api_key")
             if not key:
                 st.error("Add an LLM API key to this project first (Projects page).")
@@ -472,12 +551,25 @@ def page_brand() -> None:
                                 with session_scope() as s:
                                     s.get(Project, p.project_id).set_secret("youtube_tokens", refreshed)
                             profile = fetch_channel_profile(creds)
+                        docs = ""
+                        if from_docs and files:
+                            chunks = []
+                            for f in files:
+                                text = extract_text(f.name, f.getvalue())
+                                if text:
+                                    chunks.append(f"=== {f.name} ===\n{text}")
+                            docs = "\n\n".join(chunks)
+                            if not docs:
+                                raise RuntimeError("No readable text in the uploaded files (scanned PDFs need OCR).")
                         new = asyncio.run(build_brand_dna(p.llm_provider, key, p.llm_model, p.seed_niche,
-                                                          p.language, profile, notes))
+                                                          p.language, profile, notes, docs,
+                                                          dna if keep else None))
                         with session_scope() as s:
                             s.get(Project, p.project_id).brand_dna_json = json.dumps(new, ensure_ascii=False)
                         n = len(profile["videos"]) if profile else 0
-                        log(f"Brand DNA generated ({'channel + ' + str(n) + ' videos' if profile else 'niche/notes'})",
+                        source = (f"{len(files)} document(s)" if from_docs else
+                                  f"channel + {n} videos" if profile else "niche/notes")
+                        log(f"Brand DNA generated from {source}",
                             project_id=p.project_id)
                         st.session_state.flash_brand = "Brand DNA generated — review and edit it below."
                         st.rerun()
