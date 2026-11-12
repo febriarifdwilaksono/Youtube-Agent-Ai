@@ -85,8 +85,18 @@ async def synthesize(provider: str, api_key: str, voice: str, text: str, out_pat
     if provider == "edge":
         import edge_tts
 
-        # A touch slower than default sounds more like a person telling a story.
-        await edge_tts.Communicate(text, voice, rate="-6%", pitch="-1Hz").save(str(out_path))
+        # A touch slower than default sounds more like a person telling a story. Some (multilingual)
+        # voices occasionally reject prosody settings with "No audio was received" — fall back to plain.
+        last: Exception | None = None
+        for kwargs in ({"rate": "-6%"}, {}, {}):
+            try:
+                await edge_tts.Communicate(text, voice, **kwargs).save(str(out_path))
+                last = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+        if last:
+            raise VoiceError(f"Edge-TTS: {last}")
     elif provider == "elevenlabs":
         if not api_key:
             raise VoiceError("ElevenLabs API key missing.")

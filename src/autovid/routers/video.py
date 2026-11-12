@@ -233,9 +233,12 @@ def _stock_queries(prompt: str, ctx: VideoContext) -> list[str]:
     raw = ctx.settings.get("_keywords") or " ".join(prompt.split()[:3])
     phrases = [" ".join(ph.split()[:3]) for ph in raw.replace(";", ",").split(",") if ph.strip()]
     mood_word = ((ctx.settings.get("_mood") or "").split() or [""])[0]
-    candidates = [f"{ph} {mood_word}" for ph in phrases] + phrases
-    candidates += [f"{ph.split()[-1]} {mood_word}" for ph in phrases]
-    candidates.append(mood_word)
+    # Concrete scene nouns first ("train platform"): they decide what is on screen. Generic mood words
+    # ("playful") pull in unrelated clips (puppies, sunsets), so they only narrow dark/horror-style looks
+    # and are never searched on their own.
+    narrowing = mood_word.lower() in {"dark", "creepy", "eerie", "night", "horror", "spooky", "gloomy", "noir"}
+    candidates = ([f"{ph} {mood_word}" for ph in phrases] if narrowing else []) + phrases
+    candidates += [" ".join(ph.split()[-2:]) for ph in phrases] + [ph.split()[-1] for ph in phrases]
     seen, out = set(), []
     for q in candidates:
         q = " ".join(q.split())
