@@ -9,10 +9,44 @@ import httpx
 # label shown in UI, default model. Model names are editable per project, so when a
 # vendor retires a model the buyer just types the new name — no code change needed.
 LLM_PROVIDERS: dict[str, dict] = {
-    "anthropic": {"label": "Anthropic Claude (Haiku)", "default_model": "claude-haiku-5-5"},
-    "openai": {"label": "OpenAI (GPT-4o-mini)", "default_model": "gpt-4o-mini"},
-    "groq": {"label": "Groq (free tier)", "default_model": "openai/gpt-oss-120b"},
+    "anthropic": {
+        "label": "Anthropic Claude", "default_model": "claude-haiku-5-5",
+        "models": {
+            "claude-haiku-5-5": "Claude Haiku 5.5 — fastest, cheapest (recommended for daily videos)",
+            "claude-sonnet-5-5": "Claude Sonnet 5.5 — better writing, balanced cost",
+            "claude-opus-5-5": "Claude Opus 5.5 — most capable, highest cost",
+            "claude-fable-5-2": "Claude Fable 5.2 — creative storytelling",
+        },
+    },
+    "openai": {
+        "label": "OpenAI GPT", "default_model": "gpt-4o-mini",
+        "models": {
+            "gpt-4o-mini": "GPT-4o mini — cheapest, fast",
+            "gpt-4.1-mini": "GPT-4.1 mini — cheap, follows instructions well",
+            "gpt-5.4-nano": "GPT-5.4 nano — very cheap reasoning",
+            "gpt-5.4-mini": "GPT-5.4 mini — good quality, low cost",
+            "gpt-5.5": "GPT-5.5 — strong writing",
+            "gpt-4o": "GPT-4o — balanced",
+            "gpt-4.1": "GPT-4.1 — balanced",
+            "gpt-6-luna": "GPT-6 Luna — newest generation",
+            "gpt-6.1-sol": "GPT-6.1 Sol — newest generation, top quality",
+        },
+    },
+    "groq": {
+        "label": "Groq (free tier)", "default_model": "openai/gpt-oss-120b",
+        "models": {
+            "openai/gpt-oss-120b": "GPT-OSS 120B — best free option",
+            "openai/gpt-oss-20b": "GPT-OSS 20B — faster, lighter",
+            "qwen/qwen3.8-27b": "Qwen 3.8 27B",
+        },
+    },
 }
+
+
+def _is_reasoning_openai(model: str) -> bool:
+    """Newer OpenAI reasoning models reject custom temperature and use max_completion_tokens."""
+    m = model.lower()
+    return m.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")) and "chat" not in m
 
 TIMEOUT = httpx.Timeout(120.0, connect=15.0)
 
@@ -63,6 +97,10 @@ async def _openai_compatible(base: str, key: str, model: str, system: str, user:
         "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
+    if "api.openai.com" in base and _is_reasoning_openai(model):
+        body.pop("temperature")
+        body["max_completion_tokens"] = body.pop("max_tokens") + 8000
+        body["reasoning_effort"] = "low"
     if "gpt-oss" in model:
         body["reasoning_effort"] = "low"  # keep tokens for the answer, not the reasoning
     async with httpx.AsyncClient(timeout=TIMEOUT) as c:

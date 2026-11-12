@@ -153,9 +153,8 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
     v["llm_provider"] = st.selectbox(
         "LLM provider", llm_keys, format_func=lambda k: LLM_PROVIDERS[k]["label"],
         index=llm_keys.index(p.llm_provider) if p else 0, key=f"{prefix}llm")
-    v["llm_model"] = st.text_input(
-        "Model name (leave empty for default)", value=p.llm_model if p else "",
-        placeholder=LLM_PROVIDERS[v["llm_provider"]]["default_model"], key=f"{prefix}llm_model")
+    v["llm_model"] = model_picker(v["llm_provider"], p.llm_model if p and p.llm_provider == v["llm_provider"] else "",
+                                  f"{prefix}llm_model")
     cur = p.get_secret("llm_api_key") if p else ""
     v["llm_api_key"] = st.text_input(
         f"LLM API key {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password",
@@ -213,6 +212,19 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
             "Settings", value=p.video_settings_json if p else '{"max_parallel": 3, "clip_seconds": 5}',
             height=120, key=f"{prefix}video_json")
     return v
+
+
+def model_picker(provider: str, current: str, key: str) -> str:
+    models = LLM_PROVIDERS[provider].get("models", {})
+    options = list(models) + ["__custom__"]
+    cur = current or LLM_PROVIDERS[provider]["default_model"]
+    idx = options.index(cur) if cur in models else len(options) - 1
+    choice = st.selectbox("Model", options, index=idx, key=f"{key}_{provider}",
+                          format_func=lambda k: "✏️ Other model name…" if k == "__custom__" else models[k])
+    if choice == "__custom__":
+        return st.text_input("Model name", value="" if cur in models else cur, key=f"{key}_{provider}_custom",
+                             help="Any model name the provider supports (e.g. a newer release).")
+    return choice
 
 
 def voice_picker(provider: str, current: str, language: str, key: str) -> str:
@@ -276,9 +288,9 @@ def backup_fields(p: Project | None, prefix: str) -> dict:
                     row = {"provider": prov}
                     if prov:
                         if role == "llm":
-                            row["model"] = c2.text_input("Model (empty = default)", value=old.get("model", ""),
-                                                         placeholder=LLM_PROVIDERS[prov]["default_model"],
-                                                         key=f"{prefix}bk_{role}_{i}_m")
+                            with c2:
+                                row["model"] = model_picker(prov, old.get("model", "") if old.get("provider") == prov
+                                                            else "", f"{prefix}bk_{role}_{i}_m")
                         elif role == "voice":
                             with c2:
                                 row["voice"] = voice_picker(prov, old.get("voice", "") if old.get("provider") == prov
