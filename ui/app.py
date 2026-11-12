@@ -171,6 +171,14 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
                    "ElevenLabs (most human) or OpenAI TTS — and add Edge-TTS as a free backup below.")
     current = p.voice_name if p and p.voice_provider == v["voice_provider"] else ""
     v["voice_name"] = voice_picker(v["voice_provider"], current, p.language if p else "", f"{prefix}vn")
+    from autovid.routers.voice import VOICE_STYLES
+
+    styles = list(VOICE_STYLES)
+    cur_style = p.voice_style if p and p.voice_style in VOICE_STYLES else "natural"
+    v["voice_style"] = st.selectbox("Delivery style", styles, index=styles.index(cur_style),
+                                    format_func=lambda k: VOICE_STYLES[k]["label"], key=f"{prefix}vstyle",
+                                    help="How the narrator performs. Strongest effect with OpenAI and ElevenLabs; "
+                                         "Edge only changes speed and pitch. Also used by the backup voices.")
     if VOICE_PROVIDERS[v["voice_provider"]]["needs_key"]:
         cur = p.get_secret("audio_api_key") if p else ""
         v["audio_api_key"] = st.text_input(
@@ -178,7 +186,7 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
     if p and st.button("▶️ Preview this voice", key=f"{prefix}vprev",
                        help="Uses the saved key for paid voices. Save first if you just typed a new key."):
         preview_voice(p, v["voice_provider"], v["voice_name"],
-                      v.get("audio_api_key") or p.get_secret("audio_api_key"))
+                      v.get("audio_api_key") or p.get_secret("audio_api_key"), v["voice_style"])
 
     st.markdown("#### 🎞️ Video scenes")
     video_keys = list(VIDEO_PROVIDERS)
@@ -222,7 +230,7 @@ def voice_picker(provider: str, current: str, language: str, key: str) -> str:
     return choice
 
 
-def preview_voice(p: Project, provider: str, voice: str, key: str) -> None:
+def preview_voice(p: Project, provider: str, voice: str, key: str, preset: str = "natural") -> None:
     import asyncio
     import tempfile
     from pathlib import Path as _P
@@ -231,13 +239,13 @@ def preview_voice(p: Project, provider: str, voice: str, key: str) -> None:
 
     sample = {"indonesian": "Malam itu... aku dengar ketukan pelan di pintu kos. Sekali. Dua kali. Terus sunyi.",
               "bahasa indonesia": "Malam itu... aku dengar ketukan pelan di pintu kos. Sekali. Dua kali. Terus sunyi."}
-    text = sample.get((p.language or "").lower(), "That night... I heard a soft knock on my door. Once. Twice. "
-                                                    "Then nothing at all.")
+    text = sample.get((p.language or "").lower(), "Okay, watch this... he walks right up to the door, pushes, "
+                                                    "and BAM! There's no door. He just high-fived the air. Again.")
     try:
         with st.spinner("Recording a sample…"):
             out = _P(tempfile.mkdtemp()) / "preview.mp3"
             asyncio.run(synthesize(provider, key, voice, text, out, style=p.brand_dna.get("tone", ""),
-                                   language=p.language))
+                                   language=p.language, preset=preset))
         st.audio(out.read_bytes(), format="audio/mp3")
     except Exception as exc:  # noqa: BLE001
         st.error(f"Preview failed: {exc}")

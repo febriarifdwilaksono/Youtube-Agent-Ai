@@ -16,44 +16,113 @@ VOICE_PROVIDERS: dict[str, dict] = {
     "elevenlabs": {
         "label": "ElevenLabs (most human — recommended)",
         "needs_key": True,
-        # Voice IDs from the ElevenLabs Voice Library. Any other voice ID can be pasted in the UI.
+        # Premade voices from the ElevenLabs Voice Library. Any other voice ID can be pasted in the UI.
         "voices": {
-            "pNInz6obpgDQGcFmaJgB": "Adam — deep male narrator",
             "ErXwobaYiN019PkySvjV": "Antoni — warm male storyteller",
             "TxGEqnHWrfWFTfGW9XjX": "Josh — young male, casual",
+            "IKne3meq5aSn9XLyUdCD": "Charlie — casual Aussie, playful (funny)",
+            "yoZ06aMxZJJ28mfd3POQ": "Sam — raspy young male (funny)",
+            "TX3LPaxmHKxFdv7VOQHJ": "Liam — young American, energetic",
+            "pNInz6obpgDQGcFmaJgB": "Adam — deep male narrator",
+            "JBFqnCBsd6RMkjVDRZzb": "George — warm British male",
+            "onwK4e9ZLuTAKqWW03F9": "Daniel — deep British, news style",
+            "N2lVS1w4EtoT3dr4eOWO": "Callum — intense, gravelly",
+            "VR6AewLTigWG4xSOukaG": "Arnold — crisp, punchy",
+            "MF3mGyEYCl7XYWbV9V6O": "Elli — young female, emotional (funny)",
+            "AZnzlk1XvdvUeBnXmlld": "Domi — strong, confident female",
             "21m00Tcm4TlvDq8ikWAM": "Rachel — calm female narrator",
             "EXAVITQu4vr4xnSDxMaL": "Bella — soft female, intimate",
+            "XrExE9yKIg1WjnnlVkGX": "Matilda — warm, friendly female",
+            "XB0fDUnXU5powFXDhCwa": "Charlotte — smooth female",
         },
     },
     "openai": {
         "label": "OpenAI TTS (natural, follows acting instructions)",
         "needs_key": True,
         "voices": {
-            "ash": "Ash — natural male", "ballad": "Ballad — expressive storyteller", "coral": "Coral — warm female",
-            "sage": "Sage — calm", "verse": "Verse — dramatic", "onyx": "Onyx — deep male", "nova": "Nova — bright female",
+            "ash": "Ash — natural, relaxed male (great for pranks)",
+            "ballad": "Ballad — expressive storyteller",
+            "verse": "Verse — dramatic, playful (funny)",
+            "echo": "Echo — friendly young male",
+            "fable": "Fable — animated, British-leaning (funny)",
+            "onyx": "Onyx — deep male",
+            "alloy": "Alloy — neutral, clear",
+            "coral": "Coral — warm female",
+            "nova": "Nova — bright, upbeat female",
+            "shimmer": "Shimmer — soft, airy female",
+            "sage": "Sage — calm, wise",
+            "marin": "Marin — newest, very natural female",
+            "cedar": "Cedar — newest, very natural male",
         },
     },
     "edge": {
         "label": "Edge-TTS (free Microsoft voices)",
         "needs_key": False,
         "voices": {
+            "en-US-AndrewMultilingualNeural": "Andrew — warm, authentic male",
+            "en-US-BrianMultilingualNeural": "Brian — casual, approachable male",
+            "en-US-RogerNeural": "Roger — lively male (funny)",
+            "en-US-GuyNeural": "Guy — passionate, hype male",
+            "en-US-ChristopherNeural": "Christopher — serious, authority (great for deadpan)",
+            "en-US-EricNeural": "Eric — rational male",
+            "en-US-SteffanNeural": "Steffan — calm male",
+            "en-US-AvaMultilingualNeural": "Ava — expressive, friendly female",
+            "en-US-EmmaMultilingualNeural": "Emma — cheerful, conversational female",
+            "en-US-AnaNeural": "Ana — cute kid voice (funny)",
+            "en-US-JennyNeural": "Jenny — friendly female",
+            "en-US-MichelleNeural": "Michelle — pleasant female",
+            "en-US-AriaNeural": "Aria — confident female",
+            "en-GB-RyanNeural": "Ryan — British male",
+            "en-GB-ThomasNeural": "Thomas — British male",
+            "en-GB-MaisieNeural": "Maisie — young British female",
+            "en-GB-LibbyNeural": "Libby — British female",
+            "en-AU-WilliamMultilingualNeural": "William — Australian male",
+            "en-AU-NatashaNeural": "Natasha — Australian female",
+            "en-IE-ConnorNeural": "Connor — Irish male",
+            "en-CA-LiamNeural": "Liam — Canadian male",
+            "en-NZ-MitchellNeural": "Mitchell — New Zealand male",
             "id-ID-ArdiNeural": "Ardi — Indonesian male",
             "id-ID-GadisNeural": "Gadis — Indonesian female",
-            "en-US-AndrewMultilingualNeural": "Andrew — natural male (multilingual)",
-            "en-US-AvaMultilingualNeural": "Ava — natural female (multilingual)",
-            "en-US-BrianMultilingualNeural": "Brian — casual male (multilingual)",
-            "en-US-EmmaMultilingualNeural": "Emma — friendly female (multilingual)",
-            "en-US-GuyNeural": "Guy — US male", "en-US-JennyNeural": "Jenny — US female",
-            "en-GB-RyanNeural": "Ryan — UK male", "es-ES-AlvaroNeural": "Alvaro — Spanish male",
-            "pt-BR-AntonioNeural": "Antonio — Portuguese male", "de-DE-ConradNeural": "Conrad — German male",
+            "es-ES-AlvaroNeural": "Alvaro — Spanish male",
+            "pt-BR-AntonioNeural": "Antonio — Portuguese male",
+            "de-DE-ConradNeural": "Conrad — German male",
         },
     },
 }
 
+# Delivery presets. "direction" is acting direction for OpenAI, "eleven" are ElevenLabs voice
+# settings (lower stability + higher style = more animated), "edge" is speed/pitch for Edge-TTS.
+VOICE_STYLES: dict[str, dict] = {
+    "natural": {"label": "Natural conversation",
+                "direction": "Speak like a real person talking to a friend: relaxed, natural rhythm, small pauses.",
+                "eleven": (0.4, 0.35), "edge": ("-4%", "+0Hz")},
+    "funny_prank": {"label": "😂 Funny prank host",
+                    "direction": "You are a cheeky prank-show host. Playful smirk in the voice, comedic timing, "
+                                 "exaggerated reactions on the funny beats, quick and punchy, a tiny laugh when it's "
+                                 "genuinely funny. Never sound like a narrator or a robot.",
+                    "eleven": (0.25, 0.65), "edge": ("+6%", "+2Hz")},
+    "hype": {"label": "🔥 Hype YouTuber",
+             "direction": "High-energy YouTuber hyping the audience: fast, excited, big emphasis on key words.",
+             "eleven": (0.25, 0.7), "edge": ("+10%", "+3Hz")},
+    "deadpan": {"label": "😐 Deadpan / sarcastic",
+                "direction": "Dry, deadpan, sarcastic delivery. Flat on purpose, slow pauses before the punchline.",
+                "eleven": (0.6, 0.15), "edge": ("-6%", "-2Hz")},
+    "storyteller": {"label": "📖 Warm storyteller",
+                    "direction": "Warm storyteller pulling the listener in: varied pace, suspense pauses, real emotion.",
+                    "eleven": (0.4, 0.4), "edge": ("-6%", "+0Hz")},
+    "documentary": {"label": "🎬 Documentary narrator",
+                    "direction": "Calm, confident documentary narrator. Clear, measured, authoritative.",
+                    "eleven": (0.55, 0.15), "edge": ("-4%", "-1Hz")},
+    "whisper": {"label": "🤫 Suspense whisper",
+                "direction": "Low, close, almost whispering suspense voice, slow with tense pauses.",
+                "eleven": (0.5, 0.3), "edge": ("-10%", "-2Hz")},
+}
+
+
 # Best default per provider when a language is known.
 DEFAULT_VOICE = {
     "elevenlabs": "ErXwobaYiN019PkySvjV",
-    "openai": "ballad",
+    "openai": "ash",
     "edge": {"indonesian": "id-ID-ArdiNeural", "bahasa indonesia": "id-ID-ArdiNeural"},
 }
 
@@ -77,8 +146,9 @@ def _speakable(text: str) -> str:
 
 
 async def synthesize(provider: str, api_key: str, voice: str, text: str, out_path: Path,
-                     style: str = "", language: str = "") -> Path:
-    """style: tone of voice (from the Brand DNA) used as acting direction where supported."""
+                     style: str = "", language: str = "", preset: str = "natural") -> Path:
+    """style: tone of voice from the Brand DNA; preset: a VOICE_STYLES key (e.g. 'funny_prank')."""
+    vs = VOICE_STYLES.get(preset) or VOICE_STYLES["natural"]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = _speakable(text)
     voice = voice or default_voice(provider, language)
@@ -88,7 +158,8 @@ async def synthesize(provider: str, api_key: str, voice: str, text: str, out_pat
         # A touch slower than default sounds more like a person telling a story. Some (multilingual)
         # voices occasionally reject prosody settings with "No audio was received" — fall back to plain.
         last: Exception | None = None
-        for kwargs in ({"rate": "-6%"}, {}, {}):
+        rate, pitch = vs["edge"]
+        for kwargs in ({"rate": rate, "pitch": pitch}, {"rate": rate}, {}, {}):
             try:
                 await edge_tts.Communicate(text, voice, **kwargs).save(str(out_path))
                 last = None
@@ -109,8 +180,8 @@ async def synthesize(provider: str, api_key: str, voice: str, text: str, out_pat
                     "text": text,
                     "model_id": "eleven_multilingual_v2",
                     # Lower stability + some style = more emotion and natural variation.
-                    "voice_settings": {"stability": 0.38, "similarity_boost": 0.8, "style": 0.35,
-                                       "use_speaker_boost": True},
+                    "voice_settings": {"stability": vs["eleven"][0], "similarity_boost": 0.8,
+                                       "style": vs["eleven"][1], "use_speaker_boost": True},
                 },
             )
         if r.status_code >= 400:
@@ -119,9 +190,8 @@ async def synthesize(provider: str, api_key: str, voice: str, text: str, out_pat
     elif provider == "openai":
         if not api_key:
             raise VoiceError("OpenAI API key missing.")
-        direction = ("Speak like a real human storyteller talking to a friend, not like an announcer or a robot. "
-                     "Natural rhythm, small pauses at commas and '...', real emotion, conversational"
-                     + (f" {language}" if language else "") + ".")
+        direction = (vs["direction"] + " Sound like a real human, never like an announcer or a robot. "
+                     "Small pauses at commas and '...'." + (f" Language: {language}." if language else ""))
         if style:
             direction += f" Tone: {style[:300]}"
         async with httpx.AsyncClient(timeout=180) as c:

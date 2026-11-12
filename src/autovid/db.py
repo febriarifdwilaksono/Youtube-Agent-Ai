@@ -39,6 +39,7 @@ class Project(Base):
     llm_model: Mapped[str] = mapped_column(String(80), default="")
     voice_provider: Mapped[str] = mapped_column(String(30), default="edge")
     voice_name: Mapped[str] = mapped_column(String(80), default="en-US-GuyNeural")
+    voice_style: Mapped[str] = mapped_column(String(20), default="natural")  # routers.voice.VOICE_STYLES key
     video_provider: Mapped[str] = mapped_column(String(30), default="local")
     video_settings_json: Mapped[str] = mapped_column(Text, default="{}")  # provider extras
 

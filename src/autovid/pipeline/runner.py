@@ -146,7 +146,8 @@ async def _run(job_id: int) -> None:
                         if files[i].exists() and files[i].stat().st_size > 1000:
                             return files[i]
                         return await synthesize(e["provider"], e.get("key", ""), e.get("voice", ""), sc["narration"],
-                                                files[i], style=tone, language=p.language)
+                                                files[i], style=tone, language=p.language,
+                                                preset=p.voice_style or "natural")
                     result = await _gather_limited([one(i, sc) for i, sc in enumerate(scenes)], 4)
                     marker.write_text(label, encoding="utf-8")
                     if e is not voices[0]:
