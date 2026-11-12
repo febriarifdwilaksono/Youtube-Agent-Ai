@@ -245,6 +245,13 @@ def schedule_fields(p: Project | None, prefix: str) -> dict:
     return v
 
 
+def project_revision(p: Project) -> str:
+    import hashlib
+
+    state = {c.name: getattr(p, c.key, None) for c in Project.__table__.columns if c.key != "created_at"}
+    return hashlib.md5(repr(sorted(state.items(), key=lambda kv: kv[0])).encode()).hexdigest()[:8]
+
+
 SECRET_FIELDS = ("llm_api_key", "audio_api_key", "video_api_key", "video_api_secret")
 
 
@@ -320,8 +327,12 @@ def page_projects() -> None:
         c3.metric("Status", "🟢 Active" if p.active else "⚪ Paused")
         c4.metric("YouTube", p.youtube_channel_title or "not connected")
 
+        if st.session_state.pop("flash", None):
+            st.success("✅ Saved. The form below now shows what is stored.")
         with st.container(border=True):
-            pre = f"e{p.project_id}_"
+            # The key prefix changes whenever the saved project changes, so every widget is
+            # re-filled from the database instead of keeping stale values from this browser tab.
+            pre = f"e{p.project_id}_{project_revision(p)}_"
             v = content_fields(p, pre)
             v |= provider_fields(p, pre)
             v |= schedule_fields(p, pre)
@@ -332,7 +343,8 @@ def page_projects() -> None:
                 else:
                     with session_scope() as s:
                         save_project(s.get(Project, p.project_id), v)
-                    st.success("Saved.")
+                    st.session_state.flash = "Saved."
+                    st.rerun()
 
         with st.expander("📚 Topic history"):
             with session_scope() as s:
