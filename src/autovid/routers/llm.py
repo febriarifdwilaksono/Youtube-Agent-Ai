@@ -92,3 +92,37 @@ async def complete_json(
     else:
         raise LLMError(f"Unknown LLM provider '{provider}'")
     return _extract_json(text)
+
+
+class LLMChain:
+    """Calls the primary LLM and falls back to backup APIs on any failure (quota used up,
+    invalid key, outage, bad JSON). Once a backup works it stays first for this chain,
+    so one video is written by one model as far as possible."""
+
+    def __init__(self, entries: list[dict], log=print):
+        self.entries = [e for e in entries if e.get("provider") and e.get("key")]
+        self.log = log
+        self.start = 0
+
+    @staticmethod
+    def label(e: dict) -> str:
+        return f"{LLM_PROVIDERS.get(e['provider'], {}).get('label', e['provider'])} …{e['key'][-4:]}"
+
+    async def __call__(self, system: str, user: str, temperature: float = 0.9) -> dict:
+        if not self.entries:
+            raise LLMError("No LLM API key set. Add one on the Projects page.")
+        errors = []
+        order = self.entries[self.start:] + self.entries[:self.start]
+        for e in order:
+            try:
+                result = await complete_json(e["provider"], e["key"], e.get("model", ""), system, user, temperature)
+                idx = self.entries.index(e)
+                if idx != self.start:
+                    self.log(f"LLM switched to backup: {self.label(e)}")
+                    self.start = idx
+                return result
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{self.label(e)}: {str(exc)[:160]}")
+                if len(order) > 1:
+                    self.log(f"LLM {self.label(e)} failed ({str(exc)[:120]}) — trying next API")
+        raise LLMError("All LLM APIs failed — " + " | ".join(errors))

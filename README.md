@@ -235,6 +235,22 @@ Nested fields use dots, for example `data.task_id` or `data.videos.0.url`. The s
 
 ---
 
+### 🔁 Backup APIs (never run out)
+In **Projects → 🔁 Backup APIs** add up to 3 backups each for the script writer, the voice and the video source (several free Groq keys, a second OpenAI key, Edge-TTS as a free voice backup, Pixabay as a free footage backup…).
+- When an API fails (credits/quota used up, invalid key, outage) the next one takes over automatically.
+- One video keeps **one narrator**: if the voice API fails, the backup re-records the whole video.
+- After a video source fails over, the backup stays the source for the rest of that video, so the clips look consistent.
+
+### 🎙️ Human-sounding voices
+- **ElevenLabs** sounds the most human and is recommended; **OpenAI TTS** gets acting directions from your Brand DNA tone; **Edge-TTS** is free.
+- Pick a voice by name and press **▶️ Preview this voice** to hear a sample before saving.
+- Scripts are written for the ear (everyday spoken language, short sentences, natural pauses).
+
+### 🎯 Niche accuracy
+Every new topic is scored 0–10 for fit with the seed niche; ideas below 7 are rejected and replaced. Scripts are niche-locked: every scene, visual and stock keyword must clearly belong to the niche.
+
+---
+
 ## 8. Daily operation, updates and backups
 
 | Task | Command / place |

@@ -61,6 +61,10 @@ class Project(Base):
     shorts_post_times: Mapped[str] = mapped_column(String(200), default="")  # extra Shorts slots
     brand_dna_json: Mapped[str] = mapped_column(Text, default="{}")
     upload_settings_json: Mapped[str] = mapped_column(Text, default="{}")  # {"shorts": {...}, "long": {...}}
+    # Backup APIs per role, tried in order when the primary fails (quota, invalid key, outage).
+    # {"llm": [{"provider","model","key_enc"}], "voice": [{"provider","voice","key_enc"}],
+    #  "video": [{"provider","key_enc","secret_enc"}]}  — keys encrypted like the primary keys.
+    backups_json: Mapped[str] = mapped_column(Text, default="{}")
     main_days: Mapped[str] = mapped_column(String(7), default="0123456")    # 0=Mon … 6=Sun
     shorts_days: Mapped[str] = mapped_column(String(7), default="0123456")
     release_mode: Mapped[str] = mapped_column(String(12), default="immediate")  # immediate | scheduled
@@ -84,6 +88,52 @@ class Project(Base):
 
     def set_secret(self, field: str, value: str | None) -> None:
         setattr(self, f"{field}_enc", encrypt(value.strip()) if value else None)
+
+    # --- backup API chains ------------------------------------------------------
+    def backups(self, role: str) -> list[dict]:
+        """Decrypted backup entries for a role ('llm', 'voice', 'video')."""
+        try:
+            raw = json.loads(self.backups_json or "{}").get(role, [])
+        except json.JSONDecodeError:
+            raw = []
+        out = []
+        for e in raw:
+            d = {k: v for k, v in e.items() if not k.endswith("_enc")}
+            d["key"] = decrypt(e.get("key_enc"))
+            d["secret"] = decrypt(e.get("secret_enc"))
+            if d.get("provider"):
+                out.append(d)
+        return out
+
+    def set_backups(self, role: str, entries: list[dict]) -> None:
+        """Store backup entries; an empty 'key' keeps the previously saved key at that position."""
+        try:
+            data = json.loads(self.backups_json or "{}")
+        except json.JSONDecodeError:
+            data = {}
+        old = data.get(role, [])
+        stored = []
+        for i, e in enumerate(entries):
+            if not e.get("provider"):
+                continue
+            prev = old[i] if i < len(old) and old[i].get("provider") == e["provider"] else {}
+            item = {k: v for k, v in e.items() if k not in ("key", "secret")}
+            item["key_enc"] = encrypt(e["key"].strip()) if e.get("key") else prev.get("key_enc")
+            item["secret_enc"] = encrypt(e["secret"].strip()) if e.get("secret") else prev.get("secret_enc")
+            stored.append(item)
+        data[role] = stored
+        self.backups_json = json.dumps(data)
+
+    def chain(self, role: str) -> list[dict]:
+        """Primary + backups, in the order they are tried."""
+        if role == "llm":
+            first = {"provider": self.llm_provider, "model": self.llm_model, "key": self.get_secret("llm_api_key")}
+        elif role == "voice":
+            first = {"provider": self.voice_provider, "voice": self.voice_name, "key": self.get_secret("audio_api_key")}
+        else:
+            first = {"provider": self.video_provider, "key": self.get_secret("video_api_key"),
+                     "secret": self.get_secret("video_api_secret")}
+        return [first] + self.backups(role)
 
     @property
     def video_settings(self) -> dict:

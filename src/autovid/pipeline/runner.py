@@ -15,8 +15,9 @@ from pathlib import Path
 
 from ..config import MAX_JOB_ATTEMPTS, MUSIC_DIR, OUTPUT_DIR, WORK_DIR, KEEP_VIDEOS_DAYS
 from ..db import Job, Project, Topic, log, select, session_scope, utcnow
+from ..routers.llm import LLMChain
 from ..routers.video import VIDEO_PROVIDERS, VideoContext, generate_scene
-from ..routers.voice import VOICE_PROVIDERS, synthesize
+from ..routers.voice import VOICE_PROVIDERS, synthesize, voice_label
 from . import content, ffmpeg, youtube
 
 
@@ -24,18 +25,31 @@ class ConfigError(RuntimeError):
     """A setup problem (missing key, YouTube not connected). Retrying cannot fix it."""
 
 
+def usable(p: Project, role: str) -> list[dict]:
+    """Primary + backup entries that have the keys they need, in try order."""
+    out = []
+    for e in p.chain(role):
+        if role == "llm":
+            ok = bool(e.get("key"))
+        elif role == "voice":
+            ok = not VOICE_PROVIDERS.get(e["provider"], {}).get("needs_key") or bool(e.get("key"))
+        else:
+            meta = VIDEO_PROVIDERS.get(e["provider"], {})
+            ok = (not meta.get("needs_key") or bool(e.get("key"))) and (not meta.get("needs_secret") or bool(e.get("secret")))
+        if ok and e["provider"] in (VOICE_PROVIDERS if role == "voice" else VIDEO_PROVIDERS if role == "video" else {e["provider"]: 1}):
+            out.append(e)
+    return out
+
+
 def preflight(p: Project) -> list[str]:
     """Problems that would make a job fail. Checked before spending any API money."""
     problems = []
-    if not p.get_secret("llm_api_key"):
+    if not usable(p, "llm"):
         problems.append("LLM API key is missing.")
-    if VOICE_PROVIDERS.get(p.voice_provider, {}).get("needs_key") and not p.get_secret("audio_api_key"):
+    if not usable(p, "voice"):
         problems.append("Voice API key is missing.")
-    meta = VIDEO_PROVIDERS.get(p.video_provider, {})
-    if meta.get("needs_key") and not p.get_secret("video_api_key"):
-        problems.append("Video API key is missing.")
-    if meta.get("needs_secret") and not p.get_secret("video_api_secret"):
-        problems.append("Video secret key is missing.")
+    if not usable(p, "video"):
+        problems.append("Video API key (or Kling secret) is missing.")
     if p.auto_upload and not p.youtube_connected:
         problems.append("YouTube is not connected (or turn off automatic upload).")
     return problems
@@ -72,7 +86,7 @@ async def _run(job_id: int) -> None:
     if problems:
         raise ConfigError(" ".join(problems))
     say = lambda m, lvl="INFO": log(m, lvl, project_id=pid, job_id=job_id)
-    llm_key = p.get_secret("llm_api_key")
+    llm = LLMChain(usable(p, "llm"), log=say)
     aspect = "9:16" if fmt == "shorts" else "16:9"
     scenes_n, seconds = p.length_for(fmt)
     dna = p.brand_dna
@@ -84,8 +98,7 @@ async def _run(job_id: int) -> None:
         _set(job_id, stage="topic")
         with session_scope() as s:
             past = list(s.scalars(select(Topic.title).where(Topic.project_id == pid).order_by(Topic.id)))
-        t = await content.generate_topic(p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, past,
-                                         fmt, dna)
+        t = await content.generate_topic(llm, p.seed_niche, p.language, past, fmt, dna, log=say)
         with session_scope() as s:
             row = Topic(project_id=pid, title=t["title"], angle=t["angle"])
             s.add(row)
@@ -103,8 +116,7 @@ async def _run(job_id: int) -> None:
     else:
         _set(job_id, stage="script")
         script = await content.generate_script(
-            p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, topic,
-            scenes_n, seconds, aspect, dna)
+            llm, p.seed_niche, p.language, topic, scenes_n, seconds, aspect, dna)
         _set(job_id, script_json=json.dumps(script, ensure_ascii=False), video_title=script["seo"]["title"])
         say(f"Script ready ({'Short' if fmt == 'shorts' else 'long video'}): {len(script['scenes'])} scenes — {script['seo']['title']}")
     scenes = script["scenes"]
@@ -113,33 +125,73 @@ async def _run(job_id: int) -> None:
     final = Path(output_path) if output_path else None
     if not (final and final.exists()):
         _set(job_id, stage="assets")
-        audio_key = p.get_secret("audio_api_key")
-        base_ctx = VideoContext(
-            api_key=p.get_secret("video_api_key"), api_secret=p.get_secret("video_api_secret"),
-            aspect=aspect, seconds=int(p.video_settings.get("clip_seconds", 5)),
-            settings=p.video_settings, log=say)
+        tone = (dna or {}).get("tone", "")
+        voices = usable(p, "voice")
+        videos = usable(p, "video")
+        mood = script.get("mood", "")
 
-        async def voice(i: int, sc: dict) -> Path:
-            out = work / f"voice_{i:02}.mp3"
-            if out.exists() and out.stat().st_size > 1000:
-                return out
-            return await synthesize(p.voice_provider, audio_key, p.voice_name, sc["narration"], out)
+        # VOICE: one voice for the whole video. If an API fails, the next one re-records ALL scenes,
+        # so the narrator never changes in the middle of a video.
+        async def voice_track() -> list[Path]:
+            marker = work / "voice_source.txt"
+            errors = []
+            for e in voices:
+                label = voice_label(e)
+                files = [work / f"voice_{i:02}.mp3" for i in range(len(scenes))]
+                if not (marker.exists() and marker.read_text(encoding="utf-8") == label):
+                    for f in files:
+                        f.unlink(missing_ok=True)
+                try:
+                    async def one(i: int, sc: dict) -> Path:
+                        if files[i].exists() and files[i].stat().st_size > 1000:
+                            return files[i]
+                        return await synthesize(e["provider"], e.get("key", ""), e.get("voice", ""), sc["narration"],
+                                                files[i], style=tone, language=p.language)
+                    result = await _gather_limited([one(i, sc) for i, sc in enumerate(scenes)], 4)
+                    marker.write_text(label, encoding="utf-8")
+                    if e is not voices[0]:
+                        say(f"Voice switched to backup: {label}")
+                    return result
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{label}: {str(exc)[:150]}")
+                    say(f"Voice {label} failed ({str(exc)[:120]}) — trying next voice API", "WARN")
+            raise RuntimeError("All voice APIs failed — " + " | ".join(errors))
 
-        async def video(i: int, sc: dict) -> Path:
+        # VIDEO: each scene tries the current source first; after a failover the backup stays
+        # the source for the remaining scenes, so the clips keep one consistent look.
+        current = [0]
+
+        async def scene(i: int, sc: dict) -> Path:
             out = work / f"scene_{i:02}.mp4"
             if out.exists() and out.stat().st_size > 10_000:
                 return out
-            ctx = dataclasses.replace(base_ctx, settings={**base_ctx.settings, "_keywords": sc["keywords"],
-                                                                "_mood": script.get("mood", "")})
-            path = await generate_scene(p.video_provider, sc["visual_prompt"], out, ctx)
-            say(f"Scene {i + 1}/{len(scenes)} rendered")
-            return path
+            errors = []
+            for k in list(range(current[0], len(videos))) + list(range(0, current[0])):
+                e = videos[k]
+                ctx = VideoContext(api_key=e.get("key", ""), api_secret=e.get("secret", ""), aspect=aspect,
+                                   seconds=int(p.video_settings.get("clip_seconds", 5)),
+                                   settings={**(p.video_settings if k == 0 else {}), **e.get("settings", {}),
+                                             "_keywords": sc["keywords"], "_mood": mood}, log=say)
+                try:
+                    path = await generate_scene(e["provider"], sc["visual_prompt"], out, ctx,
+                                                retries=1 if len(videos) > 1 else 2)
+                    if k != current[0]:
+                        say(f"Video switched to backup: {VIDEO_PROVIDERS[e['provider']]['label']}")
+                        current[0] = k
+                    say(f"Scene {i + 1}/{len(scenes)} rendered ({e['provider']})")
+                    return path
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{e['provider']}: {str(exc)[:150]}")
+                    if len(videos) > 1:
+                        say(f"Video API {e['provider']} failed on scene {i + 1} ({str(exc)[:120]}) — trying next", "WARN")
+            raise RuntimeError(f"All video APIs failed on scene {i + 1} — " + " | ".join(errors))
 
         parallel = int(p.video_settings.get("max_parallel", 3))
-        say(f"Rendering {len(scenes)} scenes with {p.video_provider} (max {parallel} at once) + voice with {p.voice_provider}")
+        say(f"Rendering {len(scenes)} scenes with {videos[0]['provider']} (+{len(videos) - 1} backup) and voice "
+            f"{voice_label(voices[0])} (+{len(voices) - 1} backup)")
         audio_files, clips = await asyncio.gather(
-            _gather_limited([voice(i, sc) for i, sc in enumerate(scenes)], 4),
-            _gather_limited([video(i, sc) for i, sc in enumerate(scenes)], parallel),
+            voice_track(),
+            _gather_limited([scene(i, sc) for i, sc in enumerate(scenes)], parallel),
         )
 
         # 4) POST-PRODUCTION ------------------------------------------------------

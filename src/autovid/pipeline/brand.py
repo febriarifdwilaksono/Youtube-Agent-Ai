@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from googleapiclient.discovery import build
 
-from ..routers.llm import complete_json
 from .content import BRAND_FIELDS, HONESTY_RULE
 
 
@@ -65,7 +64,7 @@ def fetch_channel_profile(creds, max_videos: int = 30) -> dict:
     }
 
 
-async def build_brand_dna(provider: str, key: str, model: str, niche: str, language: str,
+async def build_brand_dna(llm, niche: str, language: str,
                           profile: dict | None = None, extra_notes: str = "",
                           documents: str = "", current: dict | None = None) -> dict:
     """Return a dict with the BRAND_FIELDS keys. Works with a channel profile, with
@@ -96,7 +95,7 @@ async def build_brand_dna(provider: str, key: str, model: str, niche: str, langu
             "speak). Write values in the video language, except hashtags. reference_titles: list 5-8 example "
             "titles in the channel's style, one per line (reuse the best real titles if there are any). "
             "hashtags: 2-4 hashtags.\nReturn JSON with exactly these keys:\n{\n" + fields + "\n}")
-    data = await complete_json(provider, key, model,
+    data = await llm(
                                "You are a YouTube brand strategist who analyses channels and writes concise "
                                "brand guidelines for scriptwriters. The channel publishes AI-written content, so the "
                                "guidelines must never ask for invented stories to be presented as real (no 'true "

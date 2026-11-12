@@ -4,7 +4,10 @@ from __future__ import annotations
 import difflib
 import re
 
-from ..routers.llm import complete_json
+from typing import Awaitable, Callable
+
+# llm(system, user, temperature) -> dict  — an LLMChain (primary + backup APIs)
+LLM = Callable[..., Awaitable[dict]]
 
 TOPIC_SYSTEM = (
     "You are the head of content for a faceless YouTube channel. You invent fresh, specific, "
@@ -76,31 +79,72 @@ def is_duplicate(title: str, past: list[str], threshold: float = 0.78) -> bool:
     return any(difflib.SequenceMatcher(None, n, _norm(p)).ratio() >= threshold for p in past)
 
 
-async def generate_topic(provider: str, key: str, model: str, niche: str, language: str, past: list[str],
-                         fmt: str = "shorts", dna: dict | None = None) -> dict:
+FIT_SYSTEM = ("You are a strict YouTube channel editor. You judge whether a video idea truly belongs to a "
+              "channel's niche and audience. Be harsh: loosely related or generic ideas get low scores.")
+
+
+async def niche_fit(llm: LLM, niche: str, dna: dict | None, title: str, angle: str) -> tuple[int, str]:
+    """Score 0-10 how well an idea fits the niche (and Brand DNA). Returns (score, reason)."""
+    user = (f"CHANNEL NICHE (the main criterion): {niche}{brand_block(dna)}\n\nVideo idea: {title}\n{angle}\n\n"
+            "Score mainly on the niche: would a loyal viewer of THIS niche instantly recognise the idea as on-topic "
+            "and want to watch it? Use the Brand DNA only as a secondary check on style and tone; an idea that "
+            "fits the niche but has a slightly different tone still scores at least 7. "
+            'Return JSON: {"score": <0-10>, "reason": "<one short sentence>"}')
+    data = await llm(FIT_SYSTEM, user, temperature=0.0)
+    try:
+        score = int(float(data.get("score", 0)))
+    except (TypeError, ValueError):
+        score = 0
+    return score, str(data.get("reason", "")).strip()
+
+
+MIN_FIT = 7
+
+
+async def generate_topic(llm: LLM, niche: str, language: str, past: list[str],
+                         fmt: str = "shorts", dna: dict | None = None, log=print) -> dict:
     recent = past[-150:]  # keep the prompt small; dedup check below uses the full history
     banned: list[str] = []
-    for _ in range(4):
+    off_niche: list[str] = []
+    best: tuple[int, dict] | None = None
+    for _ in range(5):
         user = (
             f"Channel niche (seed): {niche}\nLanguage of the video: {language}\n"
             f"Video format: {'YouTube Short (under 60 seconds, one punchy idea)' if fmt == 'shorts' else 'regular long-form YouTube video'}"
             f"{brand_block(dna)}\n\n"
             f"Topics ALREADY published (never repeat or closely paraphrase these):\n"
             + ("\n".join(f"- {t}" for t in recent + banned) or "- (none yet)")
-            + "\n\nInvent ONE new sub-topic that is specific (names a concrete situation, story, fact, "
-            "or idea — not a generic theme). Return JSON: "
+            + ("\n\nRejected because they did not fit the niche (do NOT go in this direction):\n"
+               + "\n".join(f"- {t}" for t in off_niche) if off_niche else "")
+            + f"\n\nInvent ONE new sub-topic that sits squarely inside the niche \"{niche}\" — something its "
+            "audience actively searches for — and is specific (a concrete situation, story, fact or idea, not a "
+            "generic theme). Return JSON: "
             '{"title": "<working title, max 80 chars>", "angle": "<2 sentences: what the video covers and the hook>"}'
         )
-        data = await complete_json(provider, key, model, TOPIC_SYSTEM, user, temperature=1.0)
+        data = await llm(TOPIC_SYSTEM, user, temperature=1.0)
         title = str(data.get("title", "")).strip()
-        if title and not is_duplicate(title, past + banned):
-            return {"title": title[:300], "angle": str(data.get("angle", "")).strip()}
-        banned.append(title)
-    raise RuntimeError("Could not find a non-duplicate topic after 4 tries")
+        angle = str(data.get("angle", "")).strip()
+        if not title or is_duplicate(title, past + banned):
+            banned.append(title)
+            continue
+        # Judged on the niche alone: style/tone is the script writer's job, and a Brand DNA that
+        # drifts from the niche must not make on-niche ideas fail.
+        score, reason = await niche_fit(llm, niche, None, title, angle)
+        topic = {"title": title[:300], "angle": angle, "fit": score}
+        if score >= MIN_FIT:
+            log(f"Topic fits the niche ({score}/10): {reason}")
+            return topic
+        log(f"Topic rejected, off-niche ({score}/10): {title} — {reason}")
+        off_niche.append(title)
+        if best is None or score > best[0]:
+            best = (score, topic)
+    if best and best[0] >= 5:  # nothing perfect: use the closest idea rather than failing the slot
+        return best[1]
+    raise RuntimeError("Could not find an on-niche, non-duplicate topic after 5 tries")
 
 
 async def generate_script(
-    provider: str, key: str, model: str, niche: str, language: str,
+    llm: LLM, niche: str, language: str,
     topic: dict, scenes: int, target_seconds: int, aspect: str, dna: dict | None = None,
 ) -> dict:
     words = int(target_seconds * 2.5)
@@ -112,10 +156,18 @@ Angle: {topic.get('angle', '')}
 
 {SHORTS_RULES if aspect == "9:16" else LONG_RULES}{brand_block(dna)}
 
+NICHE LOCK — the niche is "{niche}":
+- Every scene, every visual and every keyword must clearly belong to this niche. A viewer who only sees the footage
+  with the sound off should still recognise the niche.
+- Do not drift into a different genre, generic lifestyle shots, or unrelated metaphors.
+
 Rules:
 - Exactly {scenes} scenes. Total narration about {words} words (~{target_seconds} seconds spoken).
-- narration: what the voice says in that scene (in {language}).
-- visual_prompt: in ENGLISH, one cinematic shot for a text-to-video model (subject, setting, lighting, camera move).
+- narration: what the voice says in that scene (in {language}). Write for the EAR, like a real person talking to a
+  friend: everyday spoken language (for Indonesian: bahasa lisan sehari-hari, not formal/baku), short sentences,
+  natural reactions and pauses ("..."), no list-like or written-essay phrasing.
+- visual_prompt: in ENGLISH, one cinematic shot for a text-to-video model that shows exactly what this scene's
+  narration is about, in the niche's visual style (subject, setting, lighting, camera move).
 - keywords: in ENGLISH, 2-3 concrete nouns to search stock footage for that scene (things a camera can film, e.g. "abandoned hallway", "candle flame"). No abstract words.
 - mood: in ENGLISH, 1-2 words for the visual look that fits the WHOLE video and its niche (e.g. "dark night" for horror, "city office" for business).
 - seo.title: max 90 chars, curiosity-driven, in {language}, no clickbait lies.
@@ -125,7 +177,7 @@ Rules:
 Return JSON:
 {{"mood": "...", "scenes": [{{"narration": "...", "visual_prompt": "...", "keywords": "..."}}],
   "seo": {{"title": "...", "description": "...", "tags": ["..."]}}}}"""
-    data = await complete_json(provider, key, model, SCRIPT_SYSTEM, user, temperature=0.8)
+    data = await llm(SCRIPT_SYSTEM, user, temperature=0.8)
     sc = [s for s in data.get("scenes", []) if str(s.get("narration", "")).strip()]
     if len(sc) < 2:
         raise RuntimeError("Script has fewer than 2 usable scenes")

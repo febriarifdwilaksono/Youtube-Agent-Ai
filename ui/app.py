@@ -166,14 +166,19 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
     v["voice_provider"] = st.selectbox(
         "Voice provider", voice_keys, format_func=lambda k: VOICE_PROVIDERS[k]["label"],
         index=voice_keys.index(p.voice_provider) if p else 0, key=f"{prefix}voice")
-    presets = VOICE_PROVIDERS[v["voice_provider"]]["voices"]
-    current_voice = p.voice_name if p and p.voice_provider == v["voice_provider"] else presets[0]
-    v["voice_name"] = st.text_input("Voice name / ID", value=current_voice, key=f"{prefix}voice_name_{v['voice_provider']}",
-                                    help="Examples: " + ", ".join(presets))
+    if v["voice_provider"] == "edge":
+        st.caption("Free, but it can still sound a bit synthetic. For a voice that sounds like a real person, use "
+                   "ElevenLabs (most human) or OpenAI TTS — and add Edge-TTS as a free backup below.")
+    current = p.voice_name if p and p.voice_provider == v["voice_provider"] else ""
+    v["voice_name"] = voice_picker(v["voice_provider"], current, p.language if p else "", f"{prefix}vn")
     if VOICE_PROVIDERS[v["voice_provider"]]["needs_key"]:
         cur = p.get_secret("audio_api_key") if p else ""
         v["audio_api_key"] = st.text_input(
             f"Voice API key {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password", key=f"{prefix}audio_key")
+    if p and st.button("▶️ Preview this voice", key=f"{prefix}vprev",
+                       help="Uses the saved key for paid voices. Save first if you just typed a new key."):
+        preview_voice(p, v["voice_provider"], v["voice_name"],
+                      v.get("audio_api_key") or p.get_secret("audio_api_key"))
 
     st.markdown("#### 🎞️ Video scenes")
     video_keys = list(VIDEO_PROVIDERS)
@@ -191,6 +196,7 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
         cur = p.get_secret("video_api_secret") if p else ""
         v["video_api_secret"] = st.text_input(
             f"Secret Key {('(saved: ' + mask(cur) + ')') if cur else ''}", type="password", key=f"{prefix}video_secret")
+    v["_backups"] = backup_fields(p, prefix)
     with st.expander("Advanced provider settings (JSON)"):
         st.caption('Common keys: "max_parallel" (scenes rendered at once), "clip_seconds", "model", '
                    '"timeout_seconds". MuseAI: "base_url", "create_path", "status_path", "id_field", '
@@ -199,6 +205,88 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
             "Settings", value=p.video_settings_json if p else '{"max_parallel": 3, "clip_seconds": 5}',
             height=120, key=f"{prefix}video_json")
     return v
+
+
+def voice_picker(provider: str, current: str, language: str, key: str) -> str:
+    from autovid.routers.voice import default_voice
+
+    voices = VOICE_PROVIDERS[provider]["voices"]
+    options = list(voices) + ["__custom__"]
+    cur = current or default_voice(provider, language)
+    idx = options.index(cur) if cur in voices else len(options) - 1
+    choice = st.selectbox("Voice", options, index=idx, key=f"{key}_{provider}",
+                          format_func=lambda k: "✏️ Other voice ID…" if k == "__custom__" else f"{voices[k]}  ({k})")
+    if choice == "__custom__":
+        return st.text_input("Voice ID", value="" if cur in voices else cur, key=f"{key}_{provider}_custom",
+                             help="Any voice ID from the provider (e.g. a voice from the ElevenLabs Voice Library).")
+    return choice
+
+
+def preview_voice(p: Project, provider: str, voice: str, key: str) -> None:
+    import asyncio
+    import tempfile
+    from pathlib import Path as _P
+
+    from autovid.routers.voice import synthesize
+
+    sample = {"indonesian": "Malam itu... aku dengar ketukan pelan di pintu kos. Sekali. Dua kali. Terus sunyi.",
+              "bahasa indonesia": "Malam itu... aku dengar ketukan pelan di pintu kos. Sekali. Dua kali. Terus sunyi."}
+    text = sample.get((p.language or "").lower(), "That night... I heard a soft knock on my door. Once. Twice. "
+                                                    "Then nothing at all.")
+    try:
+        with st.spinner("Recording a sample…"):
+            out = _P(tempfile.mkdtemp()) / "preview.mp3"
+            asyncio.run(synthesize(provider, key, voice, text, out, style=p.brand_dna.get("tone", ""),
+                                   language=p.language))
+        st.audio(out.read_bytes(), format="audio/mp3")
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Preview failed: {exc}")
+
+
+def backup_fields(p: Project | None, prefix: str) -> dict:
+    """Up to 3 backup APIs per role. Tried in order when the one above fails (quota, bad key, outage)."""
+    out = {}
+    with st.expander("🔁 Backup APIs — used automatically when an API runs out or fails"):
+        st.caption("Order matters: primary first, then backup 1, 2, 3. Add several keys of the same provider "
+                   "(e.g. multiple free Groq accounts) or different providers. A video keeps one narrator: if the "
+                   "voice fails, the backup re-records the whole video. Keys are stored encrypted.")
+        roles = (("llm", "🧠 Script writer", LLM_PROVIDERS), ("voice", "🎙️ Voice", VOICE_PROVIDERS),
+                 ("video", "🎞️ Video", VIDEO_PROVIDERS))
+        tabs = st.tabs([r[1] for r in roles])
+        for tab, (role, title, providers) in zip(tabs, roles):
+            saved = p.backups(role) if p else []
+            rows = []
+            with tab:
+                for i in range(3):
+                    old = saved[i] if i < len(saved) else {}
+                    c1, c2, c3 = st.columns([2, 2, 2])
+                    opts = [""] + list(providers)
+                    prov = c1.selectbox(f"Backup {i + 1}", opts, index=opts.index(old.get("provider", ""))
+                                        if old.get("provider", "") in opts else 0,
+                                        format_func=lambda k, pv=providers: "— none —" if not k else pv[k]["label"],
+                                        key=f"{prefix}bk_{role}_{i}_p")
+                    row = {"provider": prov}
+                    if prov:
+                        if role == "llm":
+                            row["model"] = c2.text_input("Model (empty = default)", value=old.get("model", ""),
+                                                         placeholder=LLM_PROVIDERS[prov]["default_model"],
+                                                         key=f"{prefix}bk_{role}_{i}_m")
+                        elif role == "voice":
+                            with c2:
+                                row["voice"] = voice_picker(prov, old.get("voice", "") if old.get("provider") == prov
+                                                            else "", p.language if p else "", f"{prefix}bk_{role}_{i}_v")
+                        needs_key = role == "llm" or providers[prov].get("needs_key")
+                        if needs_key:
+                            k = old.get("key", "")
+                            row["key"] = c3.text_input(f"API key {('(saved: ' + mask(k) + ')') if k else ''}",
+                                                       type="password", key=f"{prefix}bk_{role}_{i}_k")
+                        if role == "video" and providers[prov].get("needs_secret"):
+                            k = old.get("secret", "")
+                            row["secret"] = c3.text_input(f"Secret {('(saved: ' + mask(k) + ')') if k else ''}",
+                                                          type="password", key=f"{prefix}bk_{role}_{i}_s")
+                    rows.append(row)
+            out[role] = rows
+    return out
 
 
 def content_fields(p: Project | None, prefix: str) -> dict:
@@ -333,7 +421,11 @@ SECRET_FIELDS = ("llm_api_key", "audio_api_key", "video_api_key", "video_api_sec
 
 
 def save_project(p: Project, v: dict) -> None:
+    for role, rows in (v.get("_backups") or {}).items():
+        p.set_backups(role, rows)
     for k, val in v.items():
+        if k == "_backups":
+            continue
         if k in SECRET_FIELDS:
             if val:  # empty = keep existing key
                 p.set_secret(k, val)
@@ -561,7 +653,10 @@ def page_brand() -> None:
                             docs = "\n\n".join(chunks)
                             if not docs:
                                 raise RuntimeError("No readable text in the uploaded files (scanned PDFs need OCR).")
-                        new = asyncio.run(build_brand_dna(p.llm_provider, key, p.llm_model, p.seed_niche,
+                        from autovid.pipeline.runner import usable
+                        from autovid.routers.llm import LLMChain
+
+                        new = asyncio.run(build_brand_dna(LLMChain(usable(p, "llm")), p.seed_niche,
                                                           p.language, profile, notes, docs,
                                                           dna if keep else None))
                         with session_scope() as s:
