@@ -72,13 +72,14 @@ Rules:
 - Scene 1 narration is the hook. The last scene ends with a short call to subscribe.
 - narration: what the voice says in that scene (in {language}).
 - visual_prompt: in ENGLISH, one cinematic shot for a text-to-video model (subject, setting, lighting, camera move).
-- keywords: in ENGLISH, 2-3 words to search stock footage for that scene.
+- keywords: in ENGLISH, 2-3 concrete nouns to search stock footage for that scene (things a camera can film, e.g. "abandoned hallway", "candle flame"). No abstract words.
+- mood: in ENGLISH, 1-2 words for the visual look that fits the WHOLE video and its niche (e.g. "dark night" for horror, "city office" for business).
 - seo.title: max 90 chars, curiosity-driven, in {language}, no clickbait lies.
 - seo.description: 2 short paragraphs + 3 hashtags, in {language}.
 - seo.tags: 10-15 tags.
 
 Return JSON:
-{{"scenes": [{{"narration": "...", "visual_prompt": "...", "keywords": "..."}}],
+{{"mood": "...", "scenes": [{{"narration": "...", "visual_prompt": "...", "keywords": "..."}}],
   "seo": {{"title": "...", "description": "...", "tags": ["..."]}}}}"""
     data = await complete_json(provider, key, model, SCRIPT_SYSTEM, user, temperature=0.8)
     sc = [s for s in data.get("scenes", []) if str(s.get("narration", "")).strip()]
@@ -92,6 +93,7 @@ Return JSON:
              "keywords": str(s.get("keywords") or "").strip()}
             for s in sc
         ],
+        "mood": str(data.get("mood") or "").strip()[:40],
         "seo": clean_seo(seo, topic["title"], aspect),
     }
 

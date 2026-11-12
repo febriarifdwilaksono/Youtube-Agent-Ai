@@ -226,20 +226,36 @@ async def hailuo(prompt: str, out: Path, ctx: VideoContext) -> Path:
     return await _download(_dig(file_info, "file.download_url"), out)
 
 
+def _stock_queries(prompt: str, ctx: VideoContext) -> list[str]:
+    """Search terms from most to least specific. Every fallback keeps the video's mood,
+    so a horror video never falls back to a generic sunny clip."""
+    kw = (ctx.settings.get("_keywords") or " ".join(prompt.split()[:3])).strip()
+    mood = (ctx.settings.get("_mood") or "").strip()
+    words = kw.split()
+    candidates = [f"{kw} {mood}", kw, f"{words[-1]} {mood}" if words else "", mood]
+    seen, out = set(), []
+    for q in candidates:
+        q = " ".join(q.split())
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            out.append(q)
+    return out or ["cinematic"]
+
+
 # ---------------------------------------------------------------- Pexels (free stock)
 async def pexels(prompt: str, out: Path, ctx: VideoContext) -> Path:
     """Searches stock footage using the scene's short keyword query."""
     orientation = "portrait" if ctx.aspect == "9:16" else "landscape"
-    query = ctx.settings.get("_keywords") or " ".join(prompt.split()[:4])
+    queries = _stock_queries(prompt, ctx)
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as c:
-        for q in (query, " ".join(query.split()[:2]), query.split()[0] if query.split() else "nature"):
+        for q in queries:
             d = _check(await c.get("https://api.pexels.com/videos/search", headers={"Authorization": ctx.api_key},
                                    params={"query": q, "orientation": orientation, "per_page": 15}), "Pexels")
             videos = d.get("videos", [])
             if videos:
                 break
         else:
-            raise VideoError(f"Pexels: no footage for '{query}'")
+            raise VideoError(f"Pexels: no footage for {queries}")
     video = random.choice(videos[:8])
     files = [f for f in video.get("video_files", []) if f.get("file_type") == "video/mp4" and f.get("height")]
     target = 1920 if ctx.aspect == "9:16" else 1080
@@ -249,18 +265,18 @@ async def pexels(prompt: str, out: Path, ctx: VideoContext) -> Path:
 
 # ---------------------------------------------------------------- Pixabay (free stock)
 async def pixabay(prompt: str, out: Path, ctx: VideoContext) -> Path:
-    query = ctx.settings.get("_keywords") or " ".join(prompt.split()[:4])
-    words = query.split()
+    queries = _stock_queries(prompt, ctx)
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as c:
-        for q in (query, " ".join(words[:2]), words[0] if words else "nature"):
+        for q in queries:
             d = _check(await c.get("https://pixabay.com/api/videos/",
-                                   params={"key": ctx.api_key, "q": q[:100], "per_page": 20, "safesearch": "true"}),
+                                   params={"key": ctx.api_key, "q": q[:100], "per_page": 20, "safesearch": "true",
+                                           "video_type": "film"}),  # real footage, no animations
                        "Pixabay")
             hits = d.get("hits", [])
             if hits:
                 break
         else:
-            raise VideoError(f"Pixabay: no footage for '{query}'")
+            raise VideoError(f"Pixabay: no footage for {queries}")
     want_portrait = ctx.aspect == "9:16"
     # Prefer clips whose orientation matches the target frame; we crop the rest.
     matching = [h for h in hits if (h["videos"]["medium"]["height"] > h["videos"]["medium"]["width"]) == want_portrait]

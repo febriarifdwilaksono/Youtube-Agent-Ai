@@ -123,7 +123,8 @@ async def _run(job_id: int) -> None:
             out = work / f"scene_{i:02}.mp4"
             if out.exists() and out.stat().st_size > 10_000:
                 return out
-            ctx = dataclasses.replace(base_ctx, settings={**base_ctx.settings, "_keywords": sc["keywords"]})
+            ctx = dataclasses.replace(base_ctx, settings={**base_ctx.settings, "_keywords": sc["keywords"],
+                                                                "_mood": script.get("mood", "")})
             path = await generate_scene(p.video_provider, sc["visual_prompt"], out, ctx)
             say(f"Scene {i + 1}/{len(scenes)} rendered")
             return path
