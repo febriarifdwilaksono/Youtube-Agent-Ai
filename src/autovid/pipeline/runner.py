@@ -36,6 +36,9 @@ def usable(p: Project, role: str) -> list[dict]:
         else:
             meta = VIDEO_PROVIDERS.get(e["provider"], {})
             ok = (not meta.get("needs_key") or bool(e.get("key"))) and (not meta.get("needs_secret") or bool(e.get("secret")))
+            if e["provider"] == "museai":  # needs its API address configured first
+                cfg = {**(p.video_settings if e is p.chain(role)[0] or not e.get("settings") else {}), **e.get("settings", {})}
+                ok = ok and "base_url" in cfg and "example" not in str(cfg.get("base_url"))
         if ok and e["provider"] in (VOICE_PROVIDERS if role == "voice" else VIDEO_PROVIDERS if role == "video" else {e["provider"]: 1}):
             out.append(e)
     return out
@@ -49,7 +52,7 @@ def preflight(p: Project) -> list[str]:
     if not usable(p, "voice"):
         problems.append("Voice API key is missing.")
     if not usable(p, "video"):
-        problems.append("Video API key (or Kling secret) is missing.")
+        problems.append("Video source not ready: API key, Kling secret or MuseAI address (Advanced provider settings) is missing.")
     if p.auto_upload and not p.youtube_connected:
         problems.append("YouTube is not connected (or turn off automatic upload).")
     return problems
