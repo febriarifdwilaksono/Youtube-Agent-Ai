@@ -11,12 +11,20 @@ TOPIC_SYSTEM = (
     "highly clickable video topics that stay inside the channel's niche and never repeat past ones."
 )
 
+HONESTY_RULE = (
+    " Never present invented events as real: do not call a story 'true', 'kisah nyata' or 'based on real events', do not invent evidence (CCTV, recordings, documents) and do not set invented events at real, named schools, companies, places or people, or on specific real dates. Use fictional or generic names and settings. Factual claims must be well-known and accurate."
+)
+
 SCRIPT_SYSTEM = (
     "You are an expert short-form video scriptwriter and YouTube SEO specialist. You write gripping "
     "narration with a strong hook in the first sentence, simple spoken language, and a satisfying ending. "
     "You also write visual prompts for an AI text-to-video model: concrete, cinematic, one shot each, "
     "no text/letters/logos in frame, no real people's names."
 )
+
+# Fabricated "true stories" about real places/people are misleading and can break YouTube policy.
+TOPIC_SYSTEM += HONESTY_RULE
+SCRIPT_SYSTEM += HONESTY_RULE
 
 
 def _norm(t: str) -> str:

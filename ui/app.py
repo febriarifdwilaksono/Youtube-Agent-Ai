@@ -28,7 +28,8 @@ from autovid.routers.video import VIDEO_PROVIDERS  # noqa: E402
 from autovid.routers.voice import VOICE_PROVIDERS  # noqa: E402
 from autovid.security import mask  # noqa: E402
 
-st.set_page_config(page_title="AutoVid AI Agent", page_icon="🎬", layout="wide")
+st.set_page_config(page_title="AutoVid AI Agent", page_icon="🎬", layout="wide",
+                   initial_sidebar_state="expanded")
 init_db()
 
 STATUS_ICON = {"queued": "🕒", "running": "⚙️", "done": "✅", "failed": "❌"}
@@ -270,7 +271,11 @@ def validate(v: dict) -> str | None:
 
 def page_projects() -> None:
     st.title("📁 Projects (channels)")
-    tab_new, tab_edit = st.tabs(["➕ New project", "✏️ Edit / control"])
+    # Existing projects open first, so buyers don't type keys into the "new project" form by mistake.
+    if projects():
+        tab_edit, tab_new = st.tabs(["✏️ Edit / control existing project", "➕ New project"])
+    else:
+        tab_new, tab_edit = st.tabs(["➕ New project", "✏️ Edit / control existing project"])
 
     # Plain widgets (not st.form) so key fields appear as soon as a provider is picked.
     with tab_new:

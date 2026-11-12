@@ -178,7 +178,7 @@ Keys are saved **per project** and **encrypted** in the database. Each channel c
 |---|---|---|---|
 | LLM | Anthropic Claude (Haiku) | console.anthropic.com | very low |
 | LLM | OpenAI GPT-4o-mini | platform.openai.com | very low |
-| LLM | Groq (Llama 3.3) | console.groq.com | free tier |
+| LLM | Groq (gpt-oss-120b) | console.groq.com | free tier |
 | Voice | Edge-TTS | no key needed | free |
 | Voice | ElevenLabs | elevenlabs.io → Profile → API key | paid, best quality |
 | Voice | OpenAI TTS | platform.openai.com | low |

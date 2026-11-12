@@ -11,7 +11,7 @@ import httpx
 LLM_PROVIDERS: dict[str, dict] = {
     "anthropic": {"label": "Anthropic Claude (Haiku)", "default_model": "claude-haiku-5-5"},
     "openai": {"label": "OpenAI (GPT-4o-mini)", "default_model": "gpt-4o-mini"},
-    "groq": {"label": "Groq (Llama 3.3 70B)", "default_model": "llama-3.3-70b-versatile"},
+    "groq": {"label": "Groq (free tier)", "default_model": "openai/gpt-oss-120b"},
 }
 
 TIMEOUT = httpx.Timeout(120.0, connect=15.0)
