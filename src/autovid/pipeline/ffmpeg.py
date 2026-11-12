@@ -130,10 +130,13 @@ def stitch(
         prev = "x0"
 
     if captions:
-        write_srt(narrations, durations, work_dir / "captions.srt")
-        style = ("FontName=DejaVu Sans,FontSize=13,Bold=1,PrimaryColour=&H00FFFFFF,"
-                 "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,"
-                 + ("MarginV=70" if aspect == "9:16" else "MarginV=30"))
+        shorts = aspect == "9:16"
+        # Shorts: 3 big words at a time, placed above the Shorts UI overlay.
+        # Long videos: classic subtitle lines at the bottom.
+        write_srt(narrations, durations, work_dir / "captions.srt", words_per_cue=3 if shorts else 7)
+        style = ("FontName=DejaVu Sans,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+                 "BorderStyle=1,Shadow=0,Alignment=2,"
+                 + ("FontSize=17,Outline=3,MarginV=95" if shorts else "FontSize=11,Outline=2,MarginV=25"))
         parts.append(f"[{prev}]subtitles=captions.srt:force_style='{style}'[vout]")
     else:
         parts.append(f"[{prev}]null[vout]")

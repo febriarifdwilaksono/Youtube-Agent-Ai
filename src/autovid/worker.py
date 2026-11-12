@@ -42,7 +42,7 @@ def parse_times(spec: str) -> list[tuple[int, int]]:
     return sorted(set(out))
 
 
-def due_slots(project: Project, now_utc: datetime) -> list[datetime]:
+def due_slots(project: Project, now_utc: datetime, times: str | None = None) -> list[datetime]:
     """Naive-UTC datetimes of slots that are due now (within the grace window)."""
     try:
         tz = ZoneInfo(project.timezone or "UTC")
@@ -52,7 +52,7 @@ def due_slots(project: Project, now_utc: datetime) -> list[datetime]:
     local_today = aware_now.astimezone(tz).date()
     slots = []
     for day in (local_today - timedelta(days=1), local_today):
-        for h, m in parse_times(project.post_times):
+        for h, m in parse_times(project.post_times if times is None else times):
             slot = datetime(day.year, day.month, day.day, h, m, tzinfo=tz).astimezone(timezone.utc)
             if timedelta(0) <= aware_now - slot <= timedelta(minutes=MISSED_SLOT_GRACE_MINUTES):
                 slots.append(slot.replace(tzinfo=None))
@@ -63,18 +63,23 @@ def enqueue_due() -> None:
     now = utcnow()
     with session_scope() as s:
         for p in s.scalars(select(Project).where(Project.active.is_(True))):
-            for slot in due_slots(p, now):
-                exists = s.scalar(select(Job.id).where(Job.project_id == p.project_id, Job.scheduled_for == slot))
+            # Main schedule uses the project's format; the extra Shorts schedule always makes Shorts.
+            slots = [(slot, p.video_format) for slot in due_slots(p, now)]
+            slots += [(slot, "shorts") for slot in due_slots(p, now, p.shorts_post_times)]
+            for slot, fmt in slots:
+                exists = s.scalar(select(Job.id).where(Job.project_id == p.project_id, Job.scheduled_for == slot,
+                                                       Job.video_format == fmt))
                 if exists:
                     continue
                 if p.auto_upload and not p.youtube_connected:
                     log("Slot due but YouTube is not connected — skipped. Connect it in the dashboard.",
                         "WARN", project_id=p.project_id)
-                    s.add(Job(project_id=p.project_id, scheduled_for=slot, status="failed",
+                    s.add(Job(project_id=p.project_id, scheduled_for=slot, status="failed", video_format=fmt,
                               error="YouTube not connected", finished_at=now))
                     continue
-                s.add(Job(project_id=p.project_id, scheduled_for=slot, status="queued"))
-                log(f"Queued video for slot {slot:%Y-%m-%d %H:%M} UTC", project_id=p.project_id)
+                s.add(Job(project_id=p.project_id, scheduled_for=slot, status="queued", video_format=fmt))
+                log(f"Queued {'Short' if fmt == 'shorts' else 'long video'} for slot {slot:%Y-%m-%d %H:%M} UTC",
+                    project_id=p.project_id)
 
 
 def dispatch() -> None:

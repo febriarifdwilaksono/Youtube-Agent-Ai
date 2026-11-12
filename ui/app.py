@@ -120,11 +120,12 @@ def page_dashboard() -> None:
 
     st.subheader("Recent videos")
     if not jobs:
-        st.caption("Nothing yet. Activate a project or press **Generate a video now**.")
+        st.caption("Nothing yet. Activate a project or press **Generate a Short now**.")
         return
     rows = [{
         "Job": j.id, "Channel": names.get(j.project_id, "?"),
         "Status": f"{STATUS_ICON.get(j.status, '')} {j.status}", "Stage": j.stage,
+        "Format": "📱 Short" if (j.video_format or "shorts") == "shorts" else "🖥️ Long",
         "Title": j.video_title, "Attempts": j.attempts,
         "YouTube": f"https://youtu.be/{j.youtube_video_id}" if j.youtube_video_id else "",
         "Created (UTC)": j.created_at.strftime("%Y-%m-%d %H:%M"),
@@ -209,16 +210,23 @@ def content_fields(p: Project | None, prefix: str) -> dict:
     c1, c2, c3 = st.columns(3)
     v["language"] = c1.text_input("Video language", value=p.language if p else "English", key=f"{prefix}lang")
     fmt = ["shorts", "landscape"]
-    v["video_format"] = c2.selectbox("Format", fmt, index=fmt.index(p.video_format) if p else 0,
-                                     format_func=lambda f: "Shorts 9:16" if f == "shorts" else "Landscape 16:9",
+    v["video_format"] = c2.selectbox("Main format (main schedule)", fmt, index=fmt.index(p.video_format) if p else 0,
+                                     format_func=lambda f: "YouTube Shorts 9:16" if f == "shorts" else "Long video 16:9",
                                      key=f"{prefix}fmt")
-    v["scenes_per_video"] = c3.number_input("Scenes per video", 2, 20, p.scenes_per_video if p else 6, key=f"{prefix}sc")
+    v["burn_captions"] = c3.checkbox("Burn-in captions", value=p.burn_captions if p else True, key=f"{prefix}cap")
+    st.markdown("**📱 Shorts** (vertical, under 60 s works best)")
     c1, c2, c3 = st.columns(3)
-    v["target_seconds"] = c1.number_input("Target length (seconds)", 15, 900, p.target_seconds if p else 50,
-                                          key=f"{prefix}len", help="Shorts must stay under 180 s.")
-    v["burn_captions"] = c2.checkbox("Burn-in captions", value=p.burn_captions if p else True, key=f"{prefix}cap")
+    v["shorts_scenes"] = c1.number_input("Scenes per Short", 2, 12, p.shorts_scenes if p else 5, key=f"{prefix}ssc")
+    v["shorts_seconds"] = c2.number_input("Short length (seconds)", 15, 170, p.shorts_seconds if p else 45,
+                                          key=f"{prefix}slen", help="YouTube allows up to 3 minutes; 30-60 s performs best.")
     v["background_music"] = c3.checkbox("Background music (from data/music)",
                                         value=p.background_music if p else False, key=f"{prefix}music")
+    st.markdown("**🖥️ Long videos** (horizontal)")
+    c1, c2, _ = st.columns(3)
+    v["scenes_per_video"] = c1.number_input("Scenes per long video", 2, 40, p.scenes_per_video if p else 8,
+                                            key=f"{prefix}sc")
+    v["target_seconds"] = c2.number_input("Long video length (seconds)", 60, 1800, p.target_seconds if p else 300,
+                                          key=f"{prefix}len")
     return v
 
 
@@ -226,8 +234,13 @@ def schedule_fields(p: Project | None, prefix: str) -> dict:
     v: dict = {}
     st.markdown("#### 🗓️ Autopilot schedule")
     c1, c2 = st.columns(2)
-    v["post_times"] = c1.text_input("Posting times (24h, comma-separated)", value=p.post_times if p else "09:00",
-                                    help="e.g. 09:00,15:00,21:00 → 3 videos per day", key=f"{prefix}times")
+    v["post_times"] = c1.text_input("Main posting times (24h, comma-separated)", value=p.post_times if p else "09:00",
+                                    help="Videos in the main format. e.g. 09:00,15:00,21:00 → 3 per day",
+                                    key=f"{prefix}times")
+    v["shorts_post_times"] = st.text_input(
+        "Extra Shorts posting times (optional)", value=p.shorts_post_times if p else "",
+        help="Always makes Shorts. Use it to post Shorts next to long videos on the same channel, e.g. 12:00,19:00",
+        key=f"{prefix}stimes")
     tz = p.timezone if p else "UTC"
     v["timezone"] = c2.selectbox("Timezone", TIMEZONES, index=TIMEZONES.index(tz) if tz in TIMEZONES else 0,
                                  key=f"{prefix}tz")
@@ -271,8 +284,14 @@ def validate(v: dict) -> str | None:
         json.loads(v["video_settings_json"] or "{}")
     except json.JSONDecodeError as exc:
         return f"Advanced provider settings is not valid JSON: {exc}"
-    if v["video_format"] == "shorts" and v["target_seconds"] > 170:
-        return "Shorts must be under 3 minutes — lower the target length."
+    if v["shorts_seconds"] > 170:
+        return "Shorts must be under 3 minutes — lower the Short length."
+    from autovid.worker import parse_times
+
+    for field, label in (("post_times", "Main posting times"), ("shorts_post_times", "Extra Shorts posting times")):
+        raw = [t for t in v[field].replace(";", ",").split(",") if t.strip()]
+        if len(parse_times(v[field])) != len(set(t.strip() for t in raw)):
+            return f"{label}: use 24h times like 09:00,18:30."
     return None
 
 
@@ -304,7 +323,7 @@ def page_projects() -> None:
         p = project_picker("edit_pick")
         if not p:
             return
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c2b, c3, c4 = st.columns(5)
         if c1.button("⏸️ Pause autopilot" if p.active else "▶️ Activate autopilot", type="primary"):
             if not p.active and p.auto_upload and not p.youtube_connected:
                 st.error("Connect YouTube first (YouTube page), or turn off automatic upload.")
@@ -313,17 +332,19 @@ def page_projects() -> None:
                     s.get(Project, p.project_id).active = not p.active
                 log(f"Autopilot {'paused' if p.active else 'activated'}", project_id=p.project_id)
                 st.rerun()
-        if c2.button("🎬 Generate a video now"):
-            from autovid.pipeline.runner import preflight
+        for col, fmt, label in ((c2, "shorts", "📱 Generate a Short now"), (c2b, "landscape", "🖥️ Generate long video now")):
+            if col.button(label, key=f"gen_{fmt}"):
+                from autovid.pipeline.runner import preflight
 
-            problems = preflight(p)
-            if problems:
-                st.error("Cannot start yet: " + " ".join(problems))
-            else:
-                with session_scope() as s:
-                    s.add(Job(project_id=p.project_id, status="queued"))
-                log("Manual video requested from dashboard", project_id=p.project_id)
-                st.success("Queued — the worker starts it within a minute. Watch the Logs page.")
+                problems = preflight(p)
+                if problems:
+                    st.error("Cannot start yet: " + " ".join(problems))
+                else:
+                    with session_scope() as s:
+                        s.add(Job(project_id=p.project_id, status="queued", video_format=fmt))
+                    log(f"Manual {'Short' if fmt == 'shorts' else 'long video'} requested from dashboard",
+                        project_id=p.project_id)
+                    st.success("Queued — the worker starts it within a minute. Watch the Logs page.")
         c3.metric("Status", "🟢 Active" if p.active else "⚪ Paused")
         c4.metric("YouTube", p.youtube_channel_title or "not connected")
 
@@ -412,6 +433,80 @@ Then download the JSON and upload it here.""")
         st.rerun()
 
 
+def page_brand() -> None:
+    import asyncio
+
+    from autovid.pipeline.brand import build_brand_dna, fetch_channel_profile
+    from autovid.pipeline.content import BRAND_FIELDS
+
+    st.title("🧬 Brand DNA")
+    st.caption("The channel's personality. Every topic, script, title and description is written to match it. "
+               "Leave it empty to use only the seed niche.")
+    p = project_picker("brand_pick")
+    if not p:
+        return
+    dna = p.brand_dna
+    rev = project_revision(p)
+
+    with st.expander("✨ Build it automatically", expanded=not any(dna.values()) if dna else True):
+        notes = st.text_area("Your notes or reference material (optional)", key=f"bnotes_{p.project_id}",
+                             placeholder="e.g. links/titles of channels you want to sound like, your audience, "
+                                         "words you always use, things to avoid…", height=110)
+        c1, c2 = st.columns(2)
+        from_channel = c1.button("📺 Analyse my connected channel", disabled=not p.youtube_connected,
+                                 help="Reads the channel description and its latest 30 video titles.")
+        from_notes = c2.button("🧠 Build from niche + my notes")
+        if from_channel or from_notes:
+            key = p.get_secret("llm_api_key")
+            if not key:
+                st.error("Add an LLM API key to this project first (Projects page).")
+            else:
+                with st.spinner("Analysing and writing the Brand DNA…"):
+                    try:
+                        profile = None
+                        if from_channel:
+                            from autovid.pipeline.youtube import load_credentials
+
+                            creds, refreshed = load_credentials(p.get_secret("youtube_tokens"))
+                            if refreshed:
+                                with session_scope() as s:
+                                    s.get(Project, p.project_id).set_secret("youtube_tokens", refreshed)
+                            profile = fetch_channel_profile(creds)
+                        new = asyncio.run(build_brand_dna(p.llm_provider, key, p.llm_model, p.seed_niche,
+                                                          p.language, profile, notes))
+                        with session_scope() as s:
+                            s.get(Project, p.project_id).brand_dna_json = json.dumps(new, ensure_ascii=False)
+                        n = len(profile["videos"]) if profile else 0
+                        log(f"Brand DNA generated ({'channel + ' + str(n) + ' videos' if profile else 'niche/notes'})",
+                            project_id=p.project_id)
+                        st.session_state.flash_brand = "Brand DNA generated — review and edit it below."
+                        st.rerun()
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(f"Could not build Brand DNA: {exc}")
+
+    if st.session_state.pop("flash_brand", None):
+        st.success("✅ Brand DNA generated — review and edit it below, then save.")
+
+    values = {}
+    for k, label in BRAND_FIELDS.items():
+        big = k in ("pillars", "style_rules", "avoid", "reference_titles", "positioning")
+        widget = st.text_area if big else st.text_input
+        kwargs = {"height": 110} if big else {}
+        values[k] = widget(label, value=dna.get(k, ""), key=f"dna_{p.project_id}_{rev}_{k}", **kwargs)
+    c1, c2 = st.columns([1, 3])
+    if c1.button("💾 Save Brand DNA", type="primary"):
+        with session_scope() as s:
+            s.get(Project, p.project_id).brand_dna_json = json.dumps(values, ensure_ascii=False)
+        st.session_state.flash_brand_saved = True
+        st.rerun()
+    if c2.button("Clear"):
+        with session_scope() as s:
+            s.get(Project, p.project_id).brand_dna_json = "{}"
+        st.rerun()
+    if st.session_state.pop("flash_brand_saved", None):
+        st.success("✅ Saved. New videos follow this Brand DNA.")
+
+
 def page_logs() -> None:
     st.title("📜 Processing logs")
     ps = {0: "All projects"} | {p.project_id: p.channel_name for p in projects()}
@@ -438,8 +533,9 @@ def page_help() -> None:
 1. **Projects → New project**: channel name, niche, language, providers and API keys.
    Pick *Local test clips* + *Edge-TTS* first to test for free (you only need an LLM key).
 2. **YouTube**: upload your Google OAuth client JSON once, then connect each project's channel.
-3. **Projects → Edit / control → Generate a video now** to test. Watch **Logs**.
-4. Happy with the result? Set posting times and press **Activate autopilot**.
+3. **🧬 Brand DNA**: let AI analyse your channel (or your notes) so videos match its style.
+4. **Projects → Edit / control → Generate a Short now** to test. Watch **Logs**.
+5. Happy with the result? Set posting times (main + extra Shorts) and press **Activate autopilot**.
 
 Videos upload as *private* by default — switch to *public* once you trust the output.
 Full guide: README.md in the download.
@@ -449,7 +545,8 @@ Full guide: README.md in the download.
 # ------------------------------------------------------------------ main
 require_login()
 handle_oauth_callback()
-PAGES = {"📊 Dashboard": page_dashboard, "📁 Projects": page_projects, "▶️ YouTube": page_youtube,
+PAGES = {"📊 Dashboard": page_dashboard, "📁 Projects": page_projects, "🧬 Brand DNA": page_brand,
+         "▶️ YouTube": page_youtube,
          "📜 Logs": page_logs, "❓ Help": page_help}
 with st.sidebar:
     st.markdown(f"## 🎬 AutoVid AI Agent\n<small>v{__version__}</small>", unsafe_allow_html=True)

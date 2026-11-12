@@ -168,6 +168,19 @@ If the computer was off at posting time, that slot is skipped when the app comes
 
 **Background music (optional):** put royalty-free `.mp3` files in `data/music/` and tick *Background music*. Use only music you have the rights to.
 
+### Shorts and long videos
+Every project can make **YouTube Shorts** (9:16), **long videos** (16:9) or both:
+- **Main format + Main posting times**: the project's regular schedule.
+- **Extra Shorts posting times**: always produce Shorts, so one channel can post long videos and Shorts side by side.
+- Shorts get their own length/scene settings, a Shorts-style script (hook in the first 2 seconds, one idea, loopable ending), big 3-word captions and `#Shorts`.
+- Use **📱 Generate a Short now** or **🖥️ Generate long video now** to test each format.
+
+### 🧬 Brand DNA
+Open **🧬 Brand DNA** to give each channel its own personality: positioning, audience, tone, content pillars, style rules, things to avoid, title style, reference titles, signature lines and fixed hashtags.
+- **📺 Analyse my connected channel** reads the channel description and its latest 30 video titles and writes the Brand DNA for you.
+- **🧠 Build from niche + my notes** works for brand-new channels: paste reference titles or notes about channels you want to sound like.
+- Review, edit and **Save**. Every new topic, script, title and description follows it. AutoVid's honesty rules always win: it never presents invented stories as real.
+
 ---
 
 ## 7. Providers and API keys

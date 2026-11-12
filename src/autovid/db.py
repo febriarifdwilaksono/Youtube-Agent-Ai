@@ -51,9 +51,15 @@ class Project(Base):
     youtube_channel_title: Mapped[str] = mapped_column(String(200), default="")
 
     # Output & schedule
+    # Main schedule format. Long videos use scenes_per_video/target_seconds,
+    # Shorts use shorts_scenes/shorts_seconds — whichever schedule they come from.
     video_format: Mapped[str] = mapped_column(String(10), default="shorts")  # shorts | landscape
-    scenes_per_video: Mapped[int] = mapped_column(Integer, default=6)
-    target_seconds: Mapped[int] = mapped_column(Integer, default=50)
+    scenes_per_video: Mapped[int] = mapped_column(Integer, default=8)
+    target_seconds: Mapped[int] = mapped_column(Integer, default=300)
+    shorts_scenes: Mapped[int] = mapped_column(Integer, default=5)
+    shorts_seconds: Mapped[int] = mapped_column(Integer, default=45)
+    shorts_post_times: Mapped[str] = mapped_column(String(200), default="")  # extra Shorts slots
+    brand_dna_json: Mapped[str] = mapped_column(Text, default="{}")
     burn_captions: Mapped[bool] = mapped_column(Boolean, default=True)
     background_music: Mapped[bool] = mapped_column(Boolean, default=False)
     post_times: Mapped[str] = mapped_column(String(200), default="09:00")  # "09:00,18:00"
@@ -80,6 +86,19 @@ class Project(Base):
             return json.loads(self.video_settings_json or "{}")
         except json.JSONDecodeError:
             return {}
+
+    @property
+    def brand_dna(self) -> dict:
+        try:
+            return json.loads(self.brand_dna_json or "{}")
+        except json.JSONDecodeError:
+            return {}
+
+    def length_for(self, fmt: str) -> tuple[int, int]:
+        """(scenes, seconds) for a video format."""
+        if fmt == "shorts":
+            return self.shorts_scenes or 5, self.shorts_seconds or 45
+        return self.scenes_per_video or 8, self.target_seconds or 300
 
     @property
     def youtube_connected(self) -> bool:
@@ -115,6 +134,7 @@ class Job(Base):
     video_title: Mapped[str] = mapped_column(String(200), default="")
     output_path: Mapped[str] = mapped_column(String(500), default="")
     youtube_video_id: Mapped[str] = mapped_column(String(40), default="")
+    video_format: Mapped[str] = mapped_column(String(10), default="")  # "" = project's main format
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -165,6 +185,28 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    _add_missing_columns()
+
+
+def _add_missing_columns() -> None:
+    """Tiny auto-migration: new releases add columns, existing buyer databases get them
+    on the next start without losing data (SQLite create_all never alters tables)."""
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                ddl_type = col.type.compile(dialect=engine.dialect)
+                default = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+                sql = f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl_type}'
+                if default is not None:
+                    lit = int(default) if isinstance(default, bool) else default
+                    sql += f" DEFAULT {lit!r}" if isinstance(lit, str) else f" DEFAULT {lit}"
+                conn.execute(text(sql))
 
 
 @contextmanager

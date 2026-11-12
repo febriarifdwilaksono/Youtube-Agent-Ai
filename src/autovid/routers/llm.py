@@ -56,20 +56,24 @@ async def _anthropic(key: str, model: str, system: str, user: str, temperature: 
 
 
 async def _openai_compatible(base: str, key: str, model: str, system: str, user: str, temperature: float) -> str:
+    body = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": 8000,  # long-video scripts need room; reasoning models also spend tokens thinking
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }
+    if "gpt-oss" in model:
+        body["reasoning_effort"] = "low"  # keep tokens for the answer, not the reasoning
     async with httpx.AsyncClient(timeout=TIMEOUT) as c:
-        r = await c.post(
-            f"{base}/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={
-                "model": model,
-                "temperature": temperature,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            },
-        )
+        r = await c.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body)
+        if r.status_code == 400 and "json_validate_failed" in r.text:
+            # Strict JSON mode rejected the output; retry in plain mode and extract the JSON ourselves.
+            body.pop("response_format")
+            r = await c.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body)
     if r.status_code >= 400:
         raise LLMError(f"{base} {r.status_code}: {r.text[:500]}")
-    return r.json()["choices"][0]["message"]["content"]
+    return r.json()["choices"][0]["message"]["content"] or ""
 
 
 async def complete_json(

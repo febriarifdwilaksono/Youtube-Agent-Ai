@@ -27,6 +27,46 @@ TOPIC_SYSTEM += HONESTY_RULE
 SCRIPT_SYSTEM += HONESTY_RULE
 
 
+# Brand DNA fields (all optional). Labels are shown in the dashboard and in the prompt.
+BRAND_FIELDS: dict[str, str] = {
+    "positioning": "What the channel is about / its promise to viewers",
+    "audience": "Target audience",
+    "tone": "Tone of voice & personality",
+    "pillars": "Content pillars (recurring themes)",
+    "style_rules": "Always do (style rules)",
+    "avoid": "Never do / forbidden topics or words",
+    "title_style": "Title style",
+    "reference_titles": "Reference titles that performed well (one per line)",
+    "intro_line": "Signature opening line (optional)",
+    "outro_line": "Signature closing line / CTA (optional)",
+    "hashtags": "Fixed hashtags added to every video",
+}
+
+SHORTS_RULES = """FORMAT = YouTube SHORT (vertical, swipe feed):
+- The first sentence is the hook, max 8 words, spoken in the first 2 seconds. No greeting, no channel intro.
+- One single idea. Fast pace, short sentences, no filler.
+- The last line should loop naturally back into the first line so viewers rewatch.
+- Call to action: none, or max 4 words (e.g. "Follow for part 2")."""
+
+LONG_RULES = """FORMAT = regular YouTube video (horizontal):
+- Open with a strong hook in the first 15 seconds that promises what the viewer will get.
+- Clear structure: setup, build-up / main points, payoff. Keep every scene moving the story forward.
+- End with a short recap and a call to subscribe."""
+
+
+def brand_block(dna: dict | None) -> str:
+    """Brand DNA as a prompt section. Empty DNA -> empty string."""
+    if not dna:
+        return ""
+    lines = [f"- {label}: {str(dna[k]).strip()}" for k, label in BRAND_FIELDS.items()
+             if k != "hashtags" and str(dna.get(k, "")).strip()]
+    if not lines:
+        return ""
+    return ("\n\nCHANNEL BRAND DNA — follow it closely so the content feels like this channel "
+            "(if anything in it conflicts with the honesty rules, the honesty rules win):\n"
+            + "\n".join(lines))
+
+
 def _norm(t: str) -> str:
     return re.sub(r"[^a-z0-9 ]+", "", t.lower()).strip()
 
@@ -36,12 +76,15 @@ def is_duplicate(title: str, past: list[str], threshold: float = 0.78) -> bool:
     return any(difflib.SequenceMatcher(None, n, _norm(p)).ratio() >= threshold for p in past)
 
 
-async def generate_topic(provider: str, key: str, model: str, niche: str, language: str, past: list[str]) -> dict:
+async def generate_topic(provider: str, key: str, model: str, niche: str, language: str, past: list[str],
+                         fmt: str = "shorts", dna: dict | None = None) -> dict:
     recent = past[-150:]  # keep the prompt small; dedup check below uses the full history
     banned: list[str] = []
     for _ in range(4):
         user = (
-            f"Channel niche (seed): {niche}\nLanguage of the video: {language}\n\n"
+            f"Channel niche (seed): {niche}\nLanguage of the video: {language}\n"
+            f"Video format: {'YouTube Short (under 60 seconds, one punchy idea)' if fmt == 'shorts' else 'regular long-form YouTube video'}"
+            f"{brand_block(dna)}\n\n"
             f"Topics ALREADY published (never repeat or closely paraphrase these):\n"
             + ("\n".join(f"- {t}" for t in recent + banned) or "- (none yet)")
             + "\n\nInvent ONE new sub-topic that is specific (names a concrete situation, story, fact, "
@@ -58,7 +101,7 @@ async def generate_topic(provider: str, key: str, model: str, niche: str, langua
 
 async def generate_script(
     provider: str, key: str, model: str, niche: str, language: str,
-    topic: dict, scenes: int, target_seconds: int, aspect: str,
+    topic: dict, scenes: int, target_seconds: int, aspect: str, dna: dict | None = None,
 ) -> dict:
     words = int(target_seconds * 2.5)
     fmt = "vertical 9:16 YouTube Short" if aspect == "9:16" else "horizontal 16:9 YouTube video"
@@ -67,9 +110,10 @@ Niche: {niche}
 Topic: {topic['title']}
 Angle: {topic.get('angle', '')}
 
+{SHORTS_RULES if aspect == "9:16" else LONG_RULES}{brand_block(dna)}
+
 Rules:
 - Exactly {scenes} scenes. Total narration about {words} words (~{target_seconds} seconds spoken).
-- Scene 1 narration is the hook. The last scene ends with a short call to subscribe.
 - narration: what the voice says in that scene (in {language}).
 - visual_prompt: in ENGLISH, one cinematic shot for a text-to-video model (subject, setting, lighting, camera move).
 - keywords: in ENGLISH, 2-3 concrete nouns to search stock footage for that scene (things a camera can film, e.g. "abandoned hallway", "candle flame"). No abstract words.
@@ -94,15 +138,21 @@ Return JSON:
             for s in sc
         ],
         "mood": str(data.get("mood") or "").strip()[:40],
-        "seo": clean_seo(seo, topic["title"], aspect),
+        "seo": clean_seo(seo, topic["title"], aspect, (dna or {}).get("hashtags", "")),
     }
 
 
-def clean_seo(seo: dict, fallback_title: str, aspect: str) -> dict:
+def clean_seo(seo: dict, fallback_title: str, aspect: str, fixed_hashtags: str = "") -> dict:
     """Enforce YouTube limits: title<=100, desc<=5000, tags<=500 chars total, no angle brackets."""
     strip = lambda s: re.sub(r"[<>]", "", str(s or "")).strip()
     title = strip(seo.get("title")) or fallback_title
     desc = strip(seo.get("description"))
+    extra = [h if h.startswith("#") else f"#{h}" for h in re.split(r"[\s,]+", fixed_hashtags or "") if h.strip("#")]
+    if aspect != "9:16":
+        extra = [h for h in extra if h.lower() != "#shorts"]  # never tag a long video as a Short
+    missing = [h for h in extra if h.lower() not in desc.lower()]
+    if missing:
+        desc = (desc + "\n\n" + " ".join(missing)).strip()
     if aspect == "9:16" and "#shorts" not in (title + desc).lower():
         desc = (desc + "\n\n#Shorts").strip()
     title = title[:100]

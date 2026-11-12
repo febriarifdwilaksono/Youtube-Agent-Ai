@@ -63,6 +63,7 @@ async def _run(job_id: int) -> None:
         p = s.get(Project, job.project_id)
         s.expunge(p)
         topic_id, script_json, output_path = job.topic_id, job.script_json, job.output_path
+        fmt = job.video_format or p.video_format
 
     pid = p.project_id
     problems = preflight(p)
@@ -70,7 +71,9 @@ async def _run(job_id: int) -> None:
         raise ConfigError(" ".join(problems))
     say = lambda m, lvl="INFO": log(m, lvl, project_id=pid, job_id=job_id)
     llm_key = p.get_secret("llm_api_key")
-    aspect = "9:16" if p.video_format == "shorts" else "16:9"
+    aspect = "9:16" if fmt == "shorts" else "16:9"
+    scenes_n, seconds = p.length_for(fmt)
+    dna = p.brand_dna
     work = WORK_DIR / f"job_{job_id}"
     work.mkdir(parents=True, exist_ok=True)
 
@@ -79,7 +82,8 @@ async def _run(job_id: int) -> None:
         _set(job_id, stage="topic")
         with session_scope() as s:
             past = list(s.scalars(select(Topic.title).where(Topic.project_id == pid).order_by(Topic.id)))
-        t = await content.generate_topic(p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, past)
+        t = await content.generate_topic(p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, past,
+                                         fmt, dna)
         with session_scope() as s:
             row = Topic(project_id=pid, title=t["title"], angle=t["angle"])
             s.add(row)
@@ -98,9 +102,9 @@ async def _run(job_id: int) -> None:
         _set(job_id, stage="script")
         script = await content.generate_script(
             p.llm_provider, llm_key, p.llm_model, p.seed_niche, p.language, topic,
-            p.scenes_per_video, p.target_seconds, aspect)
+            scenes_n, seconds, aspect, dna)
         _set(job_id, script_json=json.dumps(script, ensure_ascii=False), video_title=script["seo"]["title"])
-        say(f"Script ready: {len(script['scenes'])} scenes — {script['seo']['title']}")
+        say(f"Script ready ({'Short' if fmt == 'shorts' else 'long video'}): {len(script['scenes'])} scenes — {script['seo']['title']}")
     scenes = script["scenes"]
 
     # 3) VOICE + VIDEO in parallel ---------------------------------------------

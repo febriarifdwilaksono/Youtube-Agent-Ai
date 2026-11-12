@@ -227,12 +227,15 @@ async def hailuo(prompt: str, out: Path, ctx: VideoContext) -> Path:
 
 
 def _stock_queries(prompt: str, ctx: VideoContext) -> list[str]:
-    """Search terms from most to least specific. Every fallback keeps the video's mood,
-    so a horror video never falls back to a generic sunny clip."""
-    kw = (ctx.settings.get("_keywords") or " ".join(prompt.split()[:3])).strip()
-    mood = (ctx.settings.get("_mood") or "").strip()
-    words = kw.split()
-    candidates = [f"{kw} {mood}", kw, f"{words[-1]} {mood}" if words else "", mood]
+    """Search terms from most to least specific. Stock sites match every word, so we search
+    one short phrase at a time (keywords often arrive as "dorm hallway, old elevator"),
+    always paired with the main mood word, and only fall back to the mood alone at the end."""
+    raw = ctx.settings.get("_keywords") or " ".join(prompt.split()[:3])
+    phrases = [" ".join(ph.split()[:3]) for ph in raw.replace(";", ",").split(",") if ph.strip()]
+    mood_word = ((ctx.settings.get("_mood") or "").split() or [""])[0]
+    candidates = [f"{ph} {mood_word}" for ph in phrases] + phrases
+    candidates += [f"{ph.split()[-1]} {mood_word}" for ph in phrases]
+    candidates.append(mood_word)
     seen, out = set(), []
     for q in candidates:
         q = " ".join(q.split())
