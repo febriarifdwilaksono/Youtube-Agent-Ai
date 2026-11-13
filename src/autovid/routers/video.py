@@ -18,10 +18,30 @@ from typing import Any, Callable
 import httpx
 
 VIDEO_PROVIDERS: dict[str, dict] = {
+    "muapi": {
+        "label": "MuApi (many AI video models, one key)", "needs_key": True,
+        "help": "API key from muapi.ai/access-keys. Pick the model below; each has its own price per clip.",
+        "default_model": "wan2.1-text-to-video",
+        "models": {
+            "wan2.1-text-to-video": "Wan 2.1 — cheap, good all-rounder",
+            "wan2.2-text-to-video": "Wan 2.2 — better motion",
+            "wan2.5-text-to-video": "Wan 2.5 — newest Wan",
+            "seedance-pro-t2v": "Seedance Pro — cinematic, realistic",
+            "seedance-2-text-to-video": "Seedance 2 — newest Seedance",
+            "kling-v2.1-master-t2v": "Kling 2.1 Master — top quality, pricey",
+            "minimax-hailuo-02-pro-t2v": "Hailuo 02 Pro — realistic people",
+            "veo3-text-to-video": "Google Veo 3 — premium, with sound",
+            "runway-text-to-video": "Runway — stylish",
+            "pixverse-v5-t2v": "PixVerse v5 — fun, social style",
+            "vidu-v2.0-t2v": "Vidu 2.0 — fast",
+            "hunyuan-text-to-video": "Hunyuan — open model",
+            "ovi-text-to-video": "Ovi — video with audio",
+        },
+    },
     "museai": {
-        "label": "MuseAI (primary — configurable REST adapter)",
+        "label": "Custom video API (advanced — configurable REST adapter)",
         "needs_key": True,
-        "help": "Set Base URL / paths under 'Advanced provider settings' to match your MuseAI API docs.",
+        "help": "For any submit-and-poll video API: set base_url, paths and field names under Advanced provider settings.",
     },
     "kling": {"label": "Kling AI", "needs_key": True, "needs_secret": True,
               "help": "Needs Access Key + Secret Key from the Kling developer console."},
@@ -122,7 +142,7 @@ async def museai(prompt: str, out: Path, ctx: VideoContext) -> Path:
         **ctx.settings,
     }
     if "example" in s["base_url"]:
-        raise VideoError("MuseAI base URL not configured. Open the project → Advanced provider settings.")
+        raise VideoError("Custom video API base URL not configured. Open the project → Advanced provider settings.")
     headers = {s["auth_header"]: f"{s['auth_prefix']}{ctx.api_key}"}
     ok = {v.strip().lower() for v in s["success_values"].split(",")}
     bad = {v.strip().lower() for v in s["failure_values"].split(",")}
@@ -143,6 +163,43 @@ async def museai(prompt: str, out: Path, ctx: VideoContext) -> Path:
     url = _dig(result, s["url_field"])
     if not url:
         raise VideoError("MuseAI: finished but no video URL — check 'url_field'.")
+    return await _download(url, out)
+
+
+# ---------------------------------------------------------------- MuApi
+async def muapi(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    """MuApi: POST /api/v1/<model> -> request_id; poll /predictions/<id>/result -> outputs[0]."""
+    model = ctx.settings.get("model") or VIDEO_PROVIDERS["muapi"]["default_model"]
+    base = ctx.settings.get("base_url", "https://api.muapi.ai/api/v1")
+    headers = {"x-api-key": ctx.api_key}
+    async with httpx.AsyncClient(base_url=base, timeout=HTTP_TIMEOUT, headers=headers) as c:
+        # Models accept different optional fields; fall back to fewer fields if one is rejected.
+        bodies = [{"prompt": prompt[:2000], "aspect_ratio": ctx.aspect, "duration": ctx.seconds},
+                  {"prompt": prompt[:2000], "aspect_ratio": ctx.aspect},
+                  {"prompt": prompt[:2000]}]
+        r = None
+        for body in bodies:
+            r = await c.post(f"/{model}", json=body)
+            if r.status_code not in (400, 422):
+                break
+        data = _check(r, f"MuApi {model}")
+        request_id = data.get("request_id") or data.get("id")
+        if not request_id:
+            raise VideoError(f"MuApi: no request_id in response: {str(data)[:200]}")
+
+        async def fetch():
+            return _check(await c.get(f"/predictions/{request_id}/result"), "MuApi")
+
+        def done(d):
+            st = str(d.get("status", "")).lower()
+            return "ok" if st == "completed" else "fail" if st in ("failed", "cancelled") else None
+
+        result = await _poll(fetch, done, f"MuApi {model}", ctx)
+    outputs = result.get("outputs") or []
+    url = next((u for u in outputs if isinstance(u, str) and u.split("?")[0].lower().endswith((".mp4", ".mov", ".webm"))),
+               outputs[0] if outputs else None)
+    if not url:
+        raise VideoError(f"MuApi: finished without a video: {str(result)[:200]}")
     return await _download(url, out)
 
 
@@ -299,7 +356,7 @@ async def local(prompt: str, out: Path, ctx: VideoContext) -> Path:
     return out
 
 
-GENERATORS = {"museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "pixabay": pixabay, "local": local}
+GENERATORS = {"muapi": muapi, "museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "pixabay": pixabay, "local": local}
 
 
 async def generate_scene(provider: str, prompt: str, out: Path, ctx: VideoContext, retries: int = 2) -> Path:

@@ -206,7 +206,8 @@ Keys are saved **per project** and **encrypted** in the database. Each channel c
 | Voice | Edge-TTS | no key needed | free |
 | Voice | ElevenLabs | elevenlabs.io → Profile → API key | paid, best quality |
 | Voice | OpenAI TTS | platform.openai.com | low |
-| Video | **MuseAI** | your MuseAI account | see below |
+| Video | **MuApi** (Wan, Seedance, Kling, Hailuo, Veo 3, Runway, PixVerse, Vidu…) | muapi.ai/access-keys | per clip, depends on model |
+| Video | Custom video API | any submit-and-poll API | see below |
 | Video | Kling AI | Kling developer console (Access Key + Secret Key) | per clip |
 | Video | Luma Dream Machine | lumalabs.ai/api | per clip |
 | Video | Hailuo (MiniMax) | MiniMax platform | per clip |
@@ -216,7 +217,9 @@ Keys are saved **per project** and **encrypted** in the database. Each channel c
 
 **Model names** can be edited per project (*Model name* field). When a provider retires a model, type the new name. No update is needed.
 
-**MuseAI setup:** MuseAI is wired through a configurable adapter. Open the project → *Advanced provider settings (JSON)* and fill in the values from your MuseAI API documentation, for example:
+**MuApi:** pick the video model in the **Video model** dropdown (or type any model slug from muapi.ai). Backups can use a different MuApi model.
+
+**Custom video API:** any other submit-and-poll video service can be wired through a configurable adapter. Open the project → *Advanced provider settings (JSON)* and fill in the values from your MuseAI API documentation, for example:
 ```json
 {
   "max_parallel": 3,
@@ -296,7 +299,7 @@ Then browse to http://localhost:8501 on your PC. Because of the tunnel, the Goog
 | `quotaExceeded` in logs | Daily YouTube quota used up. The job retries later. Use fewer posts per day or add another Cloud project |
 | Videos stay private | Expected until your API project passes the YouTube audit (section 4.5) |
 | `No LLM API key set` | Enter the key in the project and press **Save changes** |
-| `MuseAI base URL not configured` | Fill in the *Advanced provider settings* (section 7) |
+| `Custom video API base URL not configured` | Fill in the *Advanced provider settings* (section 7) |
 | Edge-TTS fails with `403` / handshake error | Microsoft changed its free endpoint. In `requirements.txt`, raise `edge-tts` to the newest version, then run `docker compose up -d --build` (or switch the project to ElevenLabs or OpenAI voice) |
 | Port 8501 already in use | In `docker-compose.yml`, change `127.0.0.1:8501:8501` to `127.0.0.1:8502:8501`, then also change `OAUTH_REDIRECT_URI` in `.env` and the Google redirect URI to `http://localhost:8502` |
 

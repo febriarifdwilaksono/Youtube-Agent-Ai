@@ -194,6 +194,10 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
         index=video_keys.index(p.video_provider) if p else video_keys.index("local"), key=f"{prefix}video")
     meta = VIDEO_PROVIDERS[v["video_provider"]]
     st.caption(meta.get("help", ""))
+    video_model = None
+    if meta.get("models"):
+        saved_model = (p.video_settings.get("model", "") if p and p.video_provider == v["video_provider"] else "")
+        video_model = video_model_picker(v["video_provider"], saved_model, f"{prefix}vmodel")
     if meta.get("needs_key"):
         cur = p.get_secret("video_api_key") if p else ""
         label = "Access Key" if meta.get("needs_secret") else "Video API key"
@@ -211,7 +215,29 @@ def provider_fields(p: Project | None, prefix: str) -> dict:
         v["video_settings_json"] = st.text_area(
             "Settings", value=p.video_settings_json if p else '{"max_parallel": 3, "clip_seconds": 5}',
             height=120, key=f"{prefix}video_json")
+    if video_model:  # the model dropdown wins over the JSON box
+        try:
+            js = json.loads(v["video_settings_json"] or "{}")
+        except json.JSONDecodeError:
+            js = None
+        if js is not None:
+            js["model"] = video_model
+            v["video_settings_json"] = json.dumps(js)
     return v
+
+
+def video_model_picker(provider: str, current: str, key: str) -> str:
+    meta = VIDEO_PROVIDERS[provider]
+    models = meta["models"]
+    options = list(models) + ["__custom__"]
+    cur = current or meta.get("default_model") or options[0]
+    idx = options.index(cur) if cur in models else len(options) - 1
+    choice = st.selectbox("Video model", options, index=idx, key=f"{key}_{provider}",
+                          format_func=lambda k: "✏️ Other model slug…" if k == "__custom__" else f"{models[k]}  ({k})")
+    if choice == "__custom__":
+        return st.text_input("Model slug (as on the provider's API page)", value="" if cur in models else cur,
+                             key=f"{key}_{provider}_custom")
+    return choice
 
 
 def model_picker(provider: str, current: str, key: str) -> str:
@@ -300,6 +326,11 @@ def backup_fields(p: Project | None, prefix: str) -> dict:
                             k = old.get("key", "")
                             row["key"] = c3.text_input(f"API key {('(saved: ' + mask(k) + ')') if k else ''}",
                                                        type="password", key=f"{prefix}bk_{role}_{i}_k")
+                        if role == "video" and providers[prov].get("models"):
+                            with c2:
+                                row["settings"] = {"model": video_model_picker(
+                                    prov, (old.get("settings") or {}).get("model", "") if old.get("provider") == prov
+                                    else "", f"{prefix}bk_{role}_{i}_vm")}
                         if role == "video" and providers[prov].get("needs_secret"):
                             k = old.get("secret", "")
                             row["secret"] = c3.text_input(f"Secret {('(saved: ' + mask(k) + ')') if k else ''}",
