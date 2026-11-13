@@ -52,6 +52,22 @@ def make_test_clip(out: Path, aspect: str, seconds: int, seed: int = 0) -> Path:
     return out
 
 
+def make_motion_clip(image: Path, out: Path, aspect: str, seconds: int, seed: int = 0) -> Path:
+    """Turn a still image into a moving shot (slow zoom + drift), like a documentary camera move."""
+    w, h = RESOLUTIONS.get(aspect, RESOLUTIONS["9:16"])
+    rnd = random.Random(seed)
+    frames = max(1, int(seconds * FPS))
+    zoom_in = rnd.random() < 0.7
+    z = "min(1.0+0.0007*on,1.18)" if zoom_in else "max(1.18-0.0007*on,1.0)"
+    drift = rnd.choice(["iw/2-(iw/zoom/2)", "(iw-iw/zoom)*on/{f}".format(f=frames), "(iw-iw/zoom)*(1-on/{f})".format(f=frames)])
+    vf = (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+          f"zoompan=z='{z}':x='{drift}':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps={FPS},format=yuv420p")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _run(["-loop", "1", "-i", str(image), "-vf", vf, "-frames:v", str(frames),
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)])
+    return out
+
+
 def normalize_scene(src: Path, out: Path, aspect: str, duration: float) -> Path:
     """Loop/trim the clip to `duration`, crop-fill to the target frame, fixed fps, no audio."""
     w, h = RESOLUTIONS[aspect]

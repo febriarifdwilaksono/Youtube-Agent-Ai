@@ -18,6 +18,27 @@ from typing import Any, Callable
 import httpx
 
 VIDEO_PROVIDERS: dict[str, dict] = {
+    "openai_image": {
+        "label": "OpenAI Images (AI image per scene, animated)", "needs_key": True,
+        "help": "Uses your OpenAI API key. Each scene gets an image drawn exactly from the script, then a slow "
+                "camera move turns it into video. Claude writes or plans scenes but cannot draw images or video.",
+        "default_model": "gpt-image-1-mini",
+        "models": {
+            "gpt-image-1-mini": "GPT Image 1 mini — cheapest",
+            "gpt-image-1.5": "GPT Image 1.5 — good quality",
+            "gpt-image-2": "GPT Image 2 — high quality",
+            "gpt-image-2.5-flare": "GPT Image 2.5 Flare — newest, fast",
+            "gpt-image-2.5-sunburst": "GPT Image 2.5 Sunburst — newest, detailed",
+            "gpt-image-2.6-flare": "GPT Image 2.6 Flare — latest, fast",
+            "gpt-image-2.6-sunburst": "GPT Image 2.6 Sunburst — latest, most detailed",
+        },
+    },
+    "openai_sora": {
+        "label": "OpenAI Sora (real AI video)", "needs_key": True,
+        "help": "Needs Sora access on your OpenAI account (not every account has it). Real moving video per scene.",
+        "default_model": "sora-2",
+        "models": {"sora-2": "Sora 2 — standard", "sora-2-pro": "Sora 2 Pro — higher quality, pricier"},
+    },
     "muapi": {
         "label": "MuApi (many AI video models, one key)", "needs_key": True,
         "help": "API key from muapi.ai/access-keys. Pick the model below; each has its own price per clip.",
@@ -164,6 +185,62 @@ async def museai(prompt: str, out: Path, ctx: VideoContext) -> Path:
     if not url:
         raise VideoError("MuseAI: finished but no video URL — check 'url_field'.")
     return await _download(url, out)
+
+
+# ---------------------------------------------------------------- OpenAI Images (animated stills)
+async def openai_image(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    import base64
+
+    from ..pipeline.ffmpeg import make_motion_clip
+
+    model = ctx.settings.get("model") or VIDEO_PROVIDERS["openai_image"]["default_model"]
+    size = "1024x1536" if ctx.aspect == "9:16" else "1536x1024"
+    full_prompt = (f"{prompt}. Photorealistic cinematic still frame from a video, natural lighting, "
+                   "no text, no captions, no logos, no watermarks.")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0)) as c:
+        r = await c.post("https://api.openai.com/v1/images/generations",
+                         headers={"Authorization": f"Bearer {ctx.api_key}"},
+                         json={"model": model, "prompt": full_prompt[:3500], "size": size, "n": 1,
+                               "quality": ctx.settings.get("quality", "medium")})
+        data = _check(r, f"OpenAI image {model}")
+        item = (data.get("data") or [{}])[0]
+        image_path = out.with_suffix(".png")
+        if item.get("b64_json"):
+            image_path.write_bytes(base64.b64decode(item["b64_json"]))
+        elif item.get("url"):
+            img = await c.get(item["url"])
+            img.raise_for_status()
+            image_path.write_bytes(img.content)
+        else:
+            raise VideoError(f"OpenAI image: no image returned: {str(data)[:200]}")
+    # Long enough to cover a scene's narration without looping the camera move.
+    seconds = int(ctx.settings.get("image_clip_seconds", 15))
+    await asyncio.to_thread(make_motion_clip, image_path, out, ctx.aspect, seconds, hash(prompt))
+    return out
+
+
+# ---------------------------------------------------------------- OpenAI Sora (video)
+async def openai_sora(prompt: str, out: Path, ctx: VideoContext) -> Path:
+    model = ctx.settings.get("model") or VIDEO_PROVIDERS["openai_sora"]["default_model"]
+    size = "720x1280" if ctx.aspect == "9:16" else "1280x720"
+    seconds = "8" if ctx.seconds > 5 else "4"
+    headers = {"Authorization": f"Bearer {ctx.api_key}"}
+    async with httpx.AsyncClient(base_url="https://api.openai.com/v1", timeout=HTTP_TIMEOUT, headers=headers) as c:
+        data = _check(await c.post("/videos", json={"model": model, "prompt": prompt[:3000], "size": size,
+                                                    "seconds": seconds}), f"OpenAI {model}")
+        vid = data.get("id")
+        if not vid:
+            raise VideoError(f"OpenAI Sora: no video id: {str(data)[:200]}")
+
+        async def fetch():
+            return _check(await c.get(f"/videos/{vid}"), "OpenAI Sora")
+
+        def done(d):
+            st = str(d.get("status", "")).lower()
+            return "ok" if st == "completed" else "fail" if st in ("failed", "cancelled") else None
+
+        await _poll(fetch, done, f"OpenAI {model}", ctx)
+        return await _download(f"https://api.openai.com/v1/videos/{vid}/content", out, headers=headers)
 
 
 # ---------------------------------------------------------------- MuApi
@@ -356,7 +433,7 @@ async def local(prompt: str, out: Path, ctx: VideoContext) -> Path:
     return out
 
 
-GENERATORS = {"muapi": muapi, "museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "pixabay": pixabay, "local": local}
+GENERATORS = {"openai_image": openai_image, "openai_sora": openai_sora, "muapi": muapi, "museai": museai, "kling": kling, "luma": luma, "hailuo": hailuo, "pexels": pexels, "pixabay": pixabay, "local": local}
 
 
 async def generate_scene(provider: str, prompt: str, out: Path, ctx: VideoContext, retries: int = 2) -> Path:
